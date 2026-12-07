@@ -208,6 +208,7 @@
     <div id="toast" class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-[70] px-4 py-2 rounded-full text-xs font-medium text-white bg-slate-900/90 shadow-lg"></div>
   </div>
 
+  <script src="./data/tts_config.js"></script>
   <script src="./data/fr_800.js"></script>
   <script src="./data/de_800.js"></script>
   <script src="./data/it_880.js"></script>
@@ -3498,7 +3499,7 @@
       listening:        { label: "听力", color: "#14b8a6", bg: "rgba(20,184,166,0.12)" }
     };
 
-    const APP_VERSION = "v1.0";
+    const APP_VERSION = "v1.0.1";
     const SRS_INTERVAL_DAYS = [0, 1, 3, 7, 14, 30, 60];
 
     // Minimal inline SVGs (zero emojis)
@@ -3631,7 +3632,8 @@
       darkMode: Boolean(saved.darkMode),
       soundEnabled: saved.soundEnabled !== false,
       voicePrefs: saved.voicePrefs || {},
-      voiceEngine: saved.voiceEngine || "smart",
+      voiceEngine: saved.voiceEngine || "edge",
+      edgeTtsUrl: saved.edgeTtsUrl || "",
       qbankLevel: saved.qbankLevel || "A1",
       qbankDailyGoal: saved.qbankDailyGoal || 20,
       qbankFilter: "all",
@@ -4002,6 +4004,7 @@
           soundEnabled: state.soundEnabled,
           voicePrefs: state.voicePrefs,
           voiceEngine: state.voiceEngine,
+          edgeTtsUrl: state.edgeTtsUrl,
           qbankLevel: state.qbankLevel,
           qbankDailyGoal: state.qbankDailyGoal,
           qbankRecords: state.qbankRecords,
@@ -4286,6 +4289,118 @@
     window.addEventListener("pagehide", stopAllTTS);
     document.addEventListener("visibilitychange", () => { if (document.hidden) stopAllTTS(); });
 
+    const EDGE_TTS_VOICES = {
+      fr: {
+        male: ["fr-FR-HenriNeural", "fr-FR-RemyMultilingualNeural"],
+        female: ["fr-FR-DeniseNeural", "fr-FR-VivienneMultilingualNeural"]
+      },
+      de: {
+        male: ["de-DE-ConradNeural", "de-DE-KillianNeural"],
+        female: ["de-DE-KatjaNeural", "de-DE-AmalaNeural"]
+      },
+      it: {
+        male: ["it-IT-DiegoNeural", "it-IT-GiuseppeMultilingualNeural"],
+        female: ["it-IT-ElsaNeural", "it-IT-IsabellaNeural"]
+      },
+      es: {
+        male: ["es-ES-AlvaroNeural", "es-MX-JorgeNeural"],
+        female: ["es-ES-ElviraNeural", "es-MX-DaliaNeural"]
+      },
+      ja: {
+        male: ["ja-JP-KeitaNeural", "ja-JP-DaichiNeural"],
+        female: ["ja-JP-NanamiNeural", "ja-JP-MayuNeural"]
+      }
+    };
+    const edgeAudioBlobCache = new Map();
+
+    function getEdgeTtsBaseUrl() {
+      const raw = (state.edgeTtsUrl || window.LOTUS_EDGE_TTS_URL || "").trim();
+      return raw ? raw.replace(/\/+$/, "") : "";
+    }
+
+    function getEdgeVoiceName(langCode, gender, slotIdx = 0) {
+      const cfg = EDGE_TTS_VOICES[langCode] || EDGE_TTS_VOICES.fr;
+      if (gender === "male") return cfg.male[slotIdx % cfg.male.length];
+      return cfg.female[slotIdx % cfg.female.length];
+    }
+
+    function canUseEdgeTTS() {
+      const mode = state.voiceEngine || "edge";
+      return (mode === "edge" || mode === "smart") && Boolean(getEdgeTtsBaseUrl());
+    }
+
+    async function fetchEdgeAudioUrl(text, voice, slow) {
+      const base = getEdgeTtsBaseUrl();
+      const rate = slow ? "-25%" : "+0%";
+      const key = `${voice}|${rate}|${text}`;
+      if (edgeAudioBlobCache.has(key)) return edgeAudioBlobCache.get(key);
+      const endpoint = `${base}/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voice)}&rate=${encodeURIComponent(rate)}`;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 9000);
+      try {
+        const res = await fetch(endpoint, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        if (!blob || blob.size < 100) throw new Error("Empty audio");
+        const objUrl = URL.createObjectURL(blob);
+        if (edgeAudioBlobCache.size > 140) {
+          const firstKey = edgeAudioBlobCache.keys().next().value;
+          try { URL.revokeObjectURL(edgeAudioBlobCache.get(firstKey)); } catch (_) {}
+          edgeAudioBlobCache.delete(firstKey);
+        }
+        edgeAudioBlobCache.set(key, objUrl);
+        return objUrl;
+      } catch (e) {
+        clearTimeout(timer);
+        throw e;
+      }
+    }
+
+    function speakWithEdgeTTS(cleaned, langCode, slow, gender, onDone, slotIdx = 0, myToken = speakSessionToken, onFallback = null) {
+      const voiceName = getEdgeVoiceName(langCode, gender || "female", slotIdx);
+      const chunks = splitTTSChunks(cleaned, 360);
+      const playChunk = async (idx) => {
+        if (myToken !== speakSessionToken) return;
+        if (idx >= chunks.length) { if (onDone) onDone(); return; }
+        try {
+          const blobUrl = await fetchEdgeAudioUrl(chunks[idx], voiceName, slow);
+          if (myToken !== speakSessionToken) return;
+          const audio = new Audio(blobUrl);
+          audio.preload = "auto";
+          activeAudio = audio;
+          let doneCalled = false;
+          const finish = () => {
+            if (doneCalled || myToken !== speakSessionToken) return;
+            doneCalled = true;
+            playChunk(idx + 1);
+          };
+          audio.onended = finish;
+          audio.onerror = () => {
+            if (myToken !== speakSessionToken) return;
+            activeAudio = null;
+            if (onFallback) onFallback(); else if (onDone) onDone();
+          };
+          if (ttsPaused) {
+            ttsResumeFn = () => { if (myToken === speakSessionToken) audio.play().catch(() => {}); };
+            return;
+          }
+          const p = audio.play();
+          if (p && typeof p.catch === "function") {
+            p.catch(() => {
+              if (myToken !== speakSessionToken) return;
+              activeAudio = null;
+              if (onFallback) onFallback(); else if (onDone) onDone();
+            });
+          }
+        } catch (_) {
+          if (myToken !== speakSessionToken) return;
+          if (onFallback) onFallback(); else if (onDone) onDone();
+        }
+      };
+      playChunk(0);
+    }
+
     function shouldUseOnlineRealVoices(langCode, gender) {
       const mode = state.voiceEngine || "smart";
       if (mode === "online_formant") return true;
@@ -4455,19 +4570,24 @@
       ttsPaused = false;
       syncTTSPauseUI();
       const finishSingle = () => { markTTSFinished(myToken); if (onDone) onDone(); };
-      if (shouldUseOnlineRealVoices(langCode, gender)) {
-        speakWithOnlineRealVoice(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken, true);
+      const fallbackSingle = () => {
+        if (shouldUseOnlineRealVoices(langCode, gender)) {
+          speakWithOnlineRealVoice(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken, true);
+          return;
+        }
+        const meta = VOICE_LANG_META[langCode] || LANG_META[langCode];
+        const bcp47 = meta ? meta.bcp47 : "fr-FR";
+        const nativeVoice = pickStrictNativeVoice(bcp47, gender, langCode);
+        if (nativeVoice && speakWithStrictNativeTTS(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken)) {
+          return;
+        }
+        speakWithOnlineRealVoice(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken, false);
+      };
+      if (canUseEdgeTTS()) {
+        speakWithEdgeTTS(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken, fallbackSingle);
         return;
       }
-
-      const meta = VOICE_LANG_META[langCode] || LANG_META[langCode];
-      const bcp47 = meta ? meta.bcp47 : "fr-FR";
-      const nativeVoice = pickStrictNativeVoice(bcp47, gender, langCode);
-      if (nativeVoice && speakWithStrictNativeTTS(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken)) {
-        return;
-      }
-
-      speakWithOnlineRealVoice(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken, false);
+      fallbackSingle();
     }
 
     // Play a multi-speaker dialogue sequentially with 0.5s (500ms) pause between speakers & strict male/female voice distinction
@@ -4510,14 +4630,21 @@
         };
         if (!cleaned) { proceed(); return; }
         const slotIdx = profile.slotIdx || 0;
-        if (shouldUseOnlineRealVoices(langCode, profile.gender)) {
-          speakWithOnlineRealVoice(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken, true);
+        const fallbackSeq = () => {
+          if (shouldUseOnlineRealVoices(langCode, profile.gender)) {
+            speakWithOnlineRealVoice(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken, true);
+            return;
+          }
+          if (speakWithStrictNativeTTS(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken)) {
+            return;
+          }
+          speakWithOnlineRealVoice(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken, false);
+        };
+        if (canUseEdgeTTS()) {
+          speakWithEdgeTTS(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken, fallbackSeq);
           return;
         }
-        if (speakWithStrictNativeTTS(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken)) {
-          return;
-        }
-        speakWithOnlineRealVoice(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken, false);
+        fallbackSeq();
       };
       playNext(0);
     }
@@ -7164,27 +7291,35 @@
         `<option value="${escapeHtml(v.voiceURI)}" ${selectedVoice && v.voiceURI === selectedVoice.voiceURI ? "selected" : ""}>${escapeHtml(v.name)} (${escapeHtml(v.lang)})</option>`
       ).join("");
 
-      const curEngine = state.voiceEngine || "smart";
+      const curEngine = state.voiceEngine || "edge";
       const ov = ONLINE_REAL_VOICES[lang] || ONLINE_REAL_VOICES.fr;
-      const engineBadge = curEngine === "online_formant"
-        ? `在线真人 ♂${ov.male[0]} / ♀${ov.female[0]}`
-        : (curEngine === "native" ? (pair.distinct ? "本机独立男女声" : "仅本机单声道") : (pair.hasNaturalPair ? "系统自然男女声" : `在线真人 ♂${ov.male[0]} / ♀${ov.female[0]}`));
-      openSheet("男女声引擎与语音设置", `
+      const ev = EDGE_TTS_VOICES[lang] || EDGE_TTS_VOICES.fr;
+      const edgeUrl = getEdgeTtsBaseUrl();
+      const engineBadge = canUseEdgeTTS()
+        ? "Edge-TTS 4 声线"
+        : (curEngine === "online_formant"
+          ? `在线备用 ♂${ov.male[0]}/♀${ov.female[0]}`
+          : (curEngine === "native" ? "仅本机" : "自动回退"));
+      openSheet("语音设置", `
         <div class="space-y-3 text-xs">
-          <div class="card p-3 space-y-2">
-            <div class="text-[11px] font-bold" style="color:var(--muted)">独立男女声配音引擎</div>
+          <div class="card p-3 space-y-2.5">
             <div class="grid grid-cols-3 gap-1.5">
-              <button type="button" data-vg-engine="smart" class="py-2 px-1 rounded-lg text-[11px] font-bold transition ${curEngine === "smart" ? "btn-primary" : "btn-secondary"}">智能男女(推荐)</button>
-              <button type="button" data-vg-engine="online_formant" class="py-2 px-1 rounded-lg text-[11px] font-bold transition ${curEngine === "online_formant" ? "btn-primary" : "btn-secondary"}">在线真人男女</button>
-              <button type="button" data-vg-engine="native" class="py-2 px-1 rounded-lg text-[11px] font-bold transition ${curEngine === "native" ? "btn-primary" : "btn-secondary"}">仅用本机语音</button>
+              <button type="button" data-vg-engine="edge" class="py-2 px-1 rounded-lg text-[11px] font-bold transition ${(curEngine === "edge" || curEngine === "smart") ? "btn-primary" : "btn-secondary"}">Edge-TTS</button>
+              <button type="button" data-vg-engine="online_formant" class="py-2 px-1 rounded-lg text-[11px] font-bold transition ${curEngine === "online_formant" ? "btn-primary" : "btn-secondary"}">在线备用</button>
+              <button type="button" data-vg-engine="native" class="py-2 px-1 rounded-lg text-[11px] font-bold transition ${curEngine === "native" ? "btn-primary" : "btn-secondary"}">仅本机</button>
             </div>
-            <div class="text-[11px] leading-relaxed" style="color:var(--muted)">
-              ${curEngine === "smart"
-                ? `优先使用本机自然独立男女声；若设备未装齐该语种双声线，自动切换为在线真人独立男女声（${ov.male[0]} ♂ / ${ov.female.join("·")} ♀），无需下载系统语音包即可清晰分辨男女及多角色。`
-                : curEngine === "online_formant"
-                  ? `始终调用在线真人独立男女声（法语 Mathieu/Léa · 德语 Hans/Vicki · 意语 Giorgio/Bianca · 西语 Enrique/Lucia · 日语 Takumi/Mizuki），彻底消除单声道问题。`
-                  : "仅调用设备系统自带 TTS（若本机仅装有单声道语音包，男女声区分将受限于系统）。"}
-            </div>
+            ${(curEngine === "edge" || curEngine === "smart") ? `
+              <div class="space-y-1.5 pt-1">
+                <div class="text-[11px] font-medium" style="color:var(--muted)">Edge-TTS Worker 地址（支持男1/男2/女1/女2）</div>
+                <div class="flex items-center gap-1.5">
+                  <input id="vg-edge-url" type="url" value="${escapeHtml(state.edgeTtsUrl || window.LOTUS_EDGE_TTS_URL || "")}" placeholder="https://xxx.workers.dev" class="flex-1 px-2.5 py-2 rounded-lg card-sub text-xs outline-none" style="border:1px solid var(--border); color:var(--text);" />
+                  <button type="button" id="vg-edge-save" class="px-3 py-2 rounded-lg text-xs font-semibold accent-bg shrink-0">保存</button>
+                </div>
+                <div class="text-[11px]" style="color:var(--muted)">
+                  ${edgeUrl ? `已连接 · ${meta.name}：♂ ${ev.male.map(x => x.split("-")[2].replace("Neural","")).join("/")} · ♀ ${ev.female.map(x => x.split("-")[2].replace("Neural","")).join("/")}` : "未填写地址时将自动回退至在线/本机语音"}
+                </div>
+              </div>
+            ` : ""}
           </div>
           <div class="grid grid-cols-5 gap-1.5">
             ${Object.entries(VOICE_LANG_META).map(([code, m]) => `
@@ -7229,6 +7364,16 @@
         renderSettings();
         openVoiceGenderSheet(lang);
       }));
+      const edgeSaveBtn = document.getElementById("vg-edge-save");
+      if (edgeSaveBtn) edgeSaveBtn.addEventListener("click", () => {
+        SoundFX.tap();
+        const inp = document.getElementById("vg-edge-url");
+        state.edgeTtsUrl = (inp ? inp.value : "").trim().replace(/\/+$/, "");
+        state.voiceEngine = "edge";
+        saveState();
+        showToast(state.edgeTtsUrl ? "已保存 Edge-TTS 地址" : "已清空地址，将使用自动回退");
+        openVoiceGenderSheet(lang);
+      });
       document.querySelectorAll("[data-vg-lang]").forEach(btn => btn.addEventListener("click", () => {
         SoundFX.tap();
         openVoiceGenderSheet(btn.dataset.vgLang);

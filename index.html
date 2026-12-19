@@ -209,7 +209,7 @@
 
     <!-- Bottom Sheet Root -->
     <div id="tts-float-ctrl" class="hidden fixed right-4 bottom-20 z-50 flex items-center gap-1.5 px-3 py-2 rounded-full shadow-lg card" style="border:1.5px solid var(--accent);"><button type="button" id="tts-float-toggle" class="text-xs font-semibold accent-text px-1">暂停</button><span style="color:var(--border)">|</span><button type="button" id="tts-float-stop" class="text-xs font-medium px-1" style="color:var(--muted)">停止</button></div>
-  <div id="token-gloss-pop" class="hidden fixed inset-x-4 bottom-24 z-50 max-w-md mx-auto card p-3.5 shadow-2xl space-y-2" style="border:1.5px solid var(--accent);"></div>
+  <div id="token-gloss-pop" role="status" class="hidden fixed inset-x-4 bottom-24 z-50 max-w-md mx-auto card p-3.5 shadow-2xl space-y-2" style="z-index:60;border:1.5px solid var(--accent);"></div>
   <div id="sheet-root"></div>
 
     <!-- Toast -->
@@ -218,6 +218,7 @@
 
   <script src="./data/fill_zh.js"></script>
   <script src="./learning.js"></script>
+  <script src="./gloss.js"></script>
   <script src="./study.js"></script>
   <script src="./speech.js"></script>
   <script src="./data/tts_config.js"></script>
@@ -4040,6 +4041,7 @@
                   const isStaleBuiltin = (lang === "it" || lang === "fr" || lang === "de" || lang === "ja" || lang === "es") && r.result && r.result.packVersion !== BUILTIN_PACK_VERSION;
                   if (!isStaleBuiltin && r.result && r.result.units) {
                     state.customUnitsByLang[lang] = { ...(state.customUnitsByLang[lang] || {}), ...r.result.units };
+                    _vbankWordIndex = null;
                   }
                   if (!isStaleBuiltin && r.result && Array.isArray(r.result.stages)) {
                     state.customStagesByLang[lang] = r.result.stages;
@@ -7323,7 +7325,7 @@
             <div class="font-bold text-sm">二、听力与查词技巧</div>
             <p>入门对话默认显示原文。点「情景接话」选择你的角色，照中文提示开口，再展开原文听示范。</p>
             <p style="color:var(--muted)">• 点击任意段落即可播放；播放中再次点击当前段落可<strong>暂停 / 继续</strong>。</p>
-            <p style="color:var(--muted)">• 在原文或例句中点击任意单词，可即刻查看释义并听发音。</p>
+            <p style="color:var(--muted)">• 点击原文或例句中带下划线的词语，可查释义、听发音。已收录的固定搭配会优先整体显示。</p>
           </div>
 
           <div class="card p-3.5 space-y-1.5">
@@ -7618,7 +7620,7 @@
                   ${v.exampleSentence ? `
                     <div class="card-sub p-2.5 flex items-start justify-between gap-2">
                       <div>
-                        <div class="font-medium">${renderClickableSentence(v.exampleSentence, v.language)}</div><div class="text-[10px] mt-0.5" style="color:var(--muted)">点击例句中任意单词可查看解释</div>
+                        <div class="font-medium">${renderClickableSentence(v.exampleSentence, v.language)}</div><div class="text-[10px] mt-0.5" style="color:var(--muted)">点击例句中的单词或搭配可查看解释</div>
                         <div class="text-[11px] mt-0.5" style="color:var(--muted)">${escapeHtml(v.exampleTranslation)}</div>
                       </div>
                       <button type="button" data-frp-speak="${escapeHtml(v.exampleSentence)}" class="p-1.5 rounded-lg accent-soft shrink-0">${SVG.speaker}</button>
@@ -7712,6 +7714,7 @@
     };
 
     let _vbankWordIndex = null;
+    let glossPrefixes;
     let _vbankZhIndex = null;
     let _vbankZhList = null;
 
@@ -7737,14 +7740,19 @@
       const allLangs = ["fr", "de", "it", "es", "ja"];
       const sig = allLangs.map(lc => `${lc}:${(state.vbankByLang[lc] && state.vbankByLang[lc].total) || 0}:${Object.keys(state.customUnitsByLang[lc] || {}).length}`).join("|");
       if (_vbankWordIndex && _vbankWordIndex._sig === sig) return;
-      _vbankWordIndex = { _sig: sig, fr: {}, de: {}, it: {}, es: {}, ja: {} };
+      _vbankWordIndex = { _sig: sig };
+      glossPrefixes = {};
+      for (const lang of allLangs) {
+        _vbankWordIndex[lang] = Object.create(null);
+        glossPrefixes[lang] = new Set();
+      }
       _vbankZhIndex = { fr: {}, de: {}, it: {}, es: {}, ja: {} };
       _vbankZhList = { fr: [], de: [], it: [], es: [], ja: [] };
 
       const addEntry = (lc, w, p, m, l) => {
         if (!w || !m) return;
         const item = { w, p: p || "", m, l: l || "A1" };
-        const wLow = w.toLowerCase();
+        const wLow = glossKey(w);
         if (!_vbankWordIndex[lc][wLow]) _vbankWordIndex[lc][wLow] = item;
         const bare = wLow.replace(/^(der|die|das|il|lo|la|i|gli|le|l'|un|una|une|les|el|los|las)\s+/i, "").trim();
         if (bare && !_vbankWordIndex[lc][bare]) _vbankWordIndex[lc][bare] = item;
@@ -7759,7 +7767,7 @@
       allLangs.forEach(lc => {
         const vb = state.vbankByLang[lc];
         if (!vb || !vb.by_level) return;
-        CEFR_LEVELS.forEach(lv => {
+        getLevelsForLang(lc).forEach(lv => {
           (vb.by_level[lv] || []).forEach(it => addEntry(lc, it.w, it.p, it.m, it.l || lv));
         });
       });
@@ -7776,6 +7784,14 @@
           });
         });
       });
+
+      for (const lang of allLangs) {
+        const dict = _vbankWordIndex[lang];
+        for (const [w,m] of Object.entries(spokenExpressions[lang])) {
+          dict[glossKey(w)] ??= {w,m,p:"常用表达"};
+        }
+        for (const key of Object.keys(dict)) addGlossPrefixes(glossPrefixes[lang],key,lang);
+      }
     }
 
     function findCrossLingForWord(word, meaningZh, srcLang) {
@@ -7832,7 +7848,7 @@
       ensureVBankIndexes();
       const cleaned = String(rawTok || "").replace(/^[«»"“”'‘’(\[¿¡]+|[.,!?;:»"“”'‘’)\]]+$/g, "").trim();
       if (!cleaned) return null;
-      const low = cleaned.toLowerCase();
+      const low = glossKey(cleaned);
 
       // Handle elided prefix like l'amico, d'accordo, t'appelles, c'est
       let elisionPrefix = "";
@@ -7845,7 +7861,7 @@
 
       // 1. Check current unit vocabulary
       for (const v of (unitVocabs || [])) {
-        const vt = String(v.term || v.french || v.italian || v.german || "").toLowerCase();
+        const vt = glossKey(v.term || v.french || v.italian || v.german || v.spanish || v.japanese);
         const vtBare = vt.replace(/^(der|die|das|il|lo|la|le|les|l'|un|una|une)\s+/i, "").trim();
         if (vt === low || vtBare === low || vtBare === core) {
           return { word: cleaned, p: v.partOfSpeech || v.pos || "", m: v.meaning || v.chinese || "", note: v.grammarNote || "本单元核心词", lang };
@@ -7854,8 +7870,8 @@
 
       // 2. Grammar & high-frequency inflections table
       const gMap = GRAMMAR_GLOSS_BY_LANG[lang] || {};
-      if (gMap[low]) return { word: cleaned, p: gMap[low].p, m: gMap[low].m, note: "高频语法成分", lang };
-      if (elisionPrefix && gMap[core]) return { word: cleaned, p: gMap[core].p, m: `${elisionPrefix}（省音）+ ${gMap[core].m}`, note: "省音结构", lang };
+      if (Object.hasOwn(gMap,low)) return { word: cleaned, p: gMap[low].p, m: gMap[low].m, note: "高频语法成分", lang };
+      if (elisionPrefix && !_vbankWordIndex[lang]?.[low] && Object.hasOwn(gMap,core)) return { word: cleaned, p: gMap[core].p, m: `${elisionPrefix}（省音）+ ${gMap[core].m}`, note: "省音结构", lang };
 
       // 3. Full 10,000+ VBank lookup (exact + basic morphological lemmatization)
       const dict = (_vbankWordIndex && _vbankWordIndex[lang]) || {};
@@ -7880,8 +7896,8 @@
       for (const k of tryKeys) {
         if (dict[k]) {
           const hit = dict[k];
-          const formNote = k !== low ? `原形：${hit.w}` : `${hit.l} 词库词条`;
-          return { word: cleaned, p: hit.p || "", m: hit.m, note: elisionPrefix ? `${elisionPrefix}（省音）· ${formNote}` : formNote, lang };
+          const formNote = !hit.l ? "固定搭配" : k !== low ? `原形：${hit.w}` : `${hit.l} 词库词条`;
+          return { word: cleaned, p: hit.p || "", m: hit.m, note: elisionPrefix && k !== low ? `${elisionPrefix}（省音）· ${formNote}` : formNote, lang };
         }
       }
 
@@ -7893,16 +7909,23 @@
     }
 
     function renderClickableSentence(sentence, lang) {
-      const txt = String(sentence || "").trim();
+      const txt = String(sentence || "");
       if (!txt) return "";
-      const parts = txt.split(/(\s+)/);
-      return parts.map(part => {
-        if (!part || /^\s+$/.test(part)) return part;
-        const hasLetters = /[A-Za-zÀ-ÖØ-öø-ÿŒœß]/.test(part);
-        if (!hasLetters) return escapeHtml(part);
-        return `<span data-gloss-tok="${escapeHtml(part)}" data-gloss-lang="${escapeHtml(lang)}" class="cursor-pointer rounded px-0.5 transition hover:opacity-80" style="border-bottom:1px dotted var(--accent);">${escapeHtml(part)}</span>`;
+      ensureVBankIndexes();
+      if (!glossPrefixes[lang]) return escapeHtml(txt);
+      return segmentGloss(txt,lang,_vbankWordIndex[lang],glossPrefixes[lang]).map(({text,clickable}) => {
+        if (!clickable) return escapeHtml(text);
+        return `<span role="button" tabindex="0" data-gloss-tok="${escapeHtml(text)}" data-gloss-lang="${escapeHtml(lang)}" class="tok-word cursor-pointer rounded transition hover:opacity-80" style="border-bottom:1px ${/\s/u.test(text) ? "solid" : "dotted"} var(--accent);">${escapeHtml(text)}</span>`;
       }).join("");
     }
+
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape") hideTokenGlossPopover();
+      if (e.target.matches?.("[data-gloss-tok]") && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        e.target.click();
+      }
+    });
 
     function hideTokenGlossPopover() {
       const pop = document.getElementById("token-gloss-pop");
@@ -8022,7 +8045,7 @@
               audio_text: ans,
               options: mix([zh, ...distractors]),
               correct_answer: zh,
-              explanation: `句意：${ans} = 「${zh}」。可点击句子中的每个词查看成分解释。`,
+              explanation: `句意：${ans} = 「${zh}」。点击带下划线的词语或搭配可查看释义。`,
               _cefr: ex._cefr || cefr,
               _lang: lang
             });
@@ -8318,6 +8341,7 @@
     }
 
     function importMultiLangBatchPayload(parsed) {
+      _vbankWordIndex = null;
       const arr = Array.isArray(parsed)
         ? parsed
         : (parsed && Array.isArray(parsed.units) ? parsed.units : [parsed]);
@@ -9393,7 +9417,7 @@
 
           <div class="card p-4 space-y-2.5">
             <div class="text-base font-semibold leading-snug">${typedFill ? renderFillCue(ex) : (ex._clickablePrompt || exType === "translate_to_zh") ? renderClickableSentence(ex.prompt, s.lang) : escapeHtml(ex.prompt)}</div>
-            ${(ex._clickablePrompt || exType === "translate_to_zh") ? `<div class="text-[11px]" style="color:var(--muted)">提示：点击句中任意成分可查看词义与语法解释</div>` : ""}
+            ${(ex._clickablePrompt || exType === "translate_to_zh") ? `<div class="text-[11px]" style="color:var(--muted)">提示：点击带下划线的词语或搭配可查看词义与语法解释</div>` : ""}
             ${audioText && (!typedFill || s.checked) ? `
               <div class="flex items-center gap-2 pt-0.5 flex-wrap">
                 <button type="button" id="ex-speak-norm" class="px-3 py-1.5 rounded-lg text-xs font-semibold accent-soft flex items-center gap-1">${SVG.speaker}<span>朗读</span></button>
@@ -9403,7 +9427,7 @@
               ${s.showSourceSentence ? `
                 <div class="card-sub p-3 rounded-xl space-y-1 text-sm font-medium leading-relaxed">
                   <div>${renderClickableSentence(audioText, s.lang)}</div>
-                  <div class="text-[10px]" style="color:var(--muted)">点击原句中任意单词可查看成分解释</div>
+                  <div class="text-[10px]" style="color:var(--muted)">点击带下划线的词语或搭配可查看释义</div>
                 </div>
               ` : ""}
             ` : ""}

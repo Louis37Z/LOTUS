@@ -94,7 +94,10 @@ function openRolePractice(lang, unit, role) {
     <p class="text-xs" style="color:var(--muted)">先听对方说，再按中文提示开口。点开自己的台词核对。</p>
     ${lines.map((line,i)=>{
       const mine = line.speaker===actor;
-      const play = `<button class="text-left block py-2 font-semibold" data-turn="${i}">▶　${escapeHtml(line[lang])}</button>`;
+      const play = `<div class="flex items-start gap-2 py-2 font-semibold">
+        <button type="button" class="shrink-0 accent-text" aria-label="播放整句" data-turn="${i}">${SVG.speaker}</button>
+        <div>${renderClickableSentence(line[lang],lang)}</div>
+      </div>`;
       return `<div class="p-3 text-sm ${mine?'accent-soft rounded-xl ml-6':'card-sub mr-6'}">
         <div class="text-xs font-semibold">${mine?'你 · ':''}${escapeHtml(line.speaker)}</div>
         ${mine ? `<details><summary class="pt-2 cursor-pointer">${escapeHtml(line.zh || '说出你的回应')}</summary>${play}</details>` :

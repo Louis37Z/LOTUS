@@ -15,8 +15,18 @@ def check(page):
     page.wait_for_selector('#continue-path')
     assert not any(page.evaluate("""performance.getEntriesByType('resource')
         .map(entry => /(_qbank|de_800|it_880|ja_800|es_800)\\.js/.test(entry.name))"""))
+    page.evaluate("openStructuredStartSheet('fr',4)")
+    phrase = page.locator("[data-imm-card] [data-gloss-tok=\"s'il vous plaît\"]")
+    assert phrase.count() == 2
+    phrase.first.click()
+    assert "请" in page.inner_text('#token-gloss-pop')
+    assert page.evaluate('state.session.activeSegIdx') == -1
+    page.click('#tg-close')
+    page.click('#imm-close')
     page.click('#role-practice')
     page.click('[data-role="0"]')
+    page.locator('#sheet-body [data-gloss-tok]:visible').first.click()
+    page.click('#tg-close')
     page.click('#role-finish')
     page.click('#study-cards')
     page.click('#fc-enter-recent')
@@ -43,6 +53,19 @@ def check(page):
     page.wait_for_selector('#continue-path')
     for lang in ['fr','ja','it','de','es']:
         page.click(f'[data-lang="{lang}"]')
+        samples = {
+            "fr": ("S’il vous plaît", "请"), "de": ("Guten Tag", "好"),
+            "it": ("Per favore", "请"), "ja": ("よろしくお願いします", "关照"),
+            "es": ("Por favor", "请"),
+        }
+        term, meaning = samples[lang]
+        result = page.evaluate("""([term, lang]) => {
+            const box = document.createElement('div');
+            box.innerHTML = renderClickableSentence(term + '!', lang);
+            const hits = [...box.querySelectorAll('[data-gloss-tok]')];
+            return hits.map(el => lookupTokenGloss(el.dataset.glossTok, lang).m);
+        }""", [term,lang])
+        assert len(result) == 1 and meaning in result[0], (lang, result)
         page.click('#tab-qbank')
         page.click('[data-qb-filter="fill"]')
         page.click('#qb-start-new')

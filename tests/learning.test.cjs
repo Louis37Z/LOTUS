@@ -159,3 +159,64 @@ test('daily review excludes unseen lessons within a started unit', () => {
   assert.equal(scope[1].micro_lessons[0].lesson_index,2);
   assert.equal(units[1].micro_lessons.length,2);
 });
+
+load('gloss.js');
+
+function glossHits(lang, text, keys) {
+  const dict = Object.create(null);
+  const prefixes = new Set();
+  for (const term of keys) {
+    const key = ctx.glossKey(term);
+    dict[key] = true;
+    ctx.addGlossPrefixes(prefixes, key, lang);
+  }
+  const parts = ctx.segmentGloss(text,lang,dict,prefixes);
+  assert.equal(parts.map(p => p.text).join(''),text);
+  return Array.from(parts.filter(p => p.clickable), p => p.text);
+}
+
+test('choose the longest expression, preserving apostrophes, accents and spaces', () => {
+  const text = '« S’il  vous plaît, un pain au chocolat ! »';
+  assert.deepEqual(glossHits('fr', text, ["s'il vous plaît","pain au","pain au chocolat"]),
+    ['S’il  vous plaît','un','pain au chocolat']);
+  assert.deepEqual(glossHits('fr', 'À tout à l’heure.', ["à tout à l'heure"]), ['À tout à l’heure']);
+});
+
+test('word boundaries prevent merging across punctuation or partial words', () => {
+  assert.deepEqual(glossHits('es','¡Por favor! Por, favor. Por favoritos.',['por favor']),
+    ['Por favor','Por','favor','Por','favoritos']);
+  assert.deepEqual(glossHits('it',"Vado a casa!",['a casa']),['Vado','a casa']);
+  assert.deepEqual(glossHits('de','Guten Tag, wie geht’s?',["wie geht's","guten Tag"]),['Guten Tag','wie geht’s']);
+});
+
+test('unspaced Japanese finds full forms and leaves unknown characters intact', () => {
+  assert.deepEqual(glossHits('ja','本当にありがとうございます。よろしくお願いします！',
+    ['ありがとう','ありがとうございます','よろしくお願いします']),['ありがとうございます','よろしくお願いします']);
+});
+
+test('German shared compound endings stay inside the expression', () => {
+  assert.deepEqual(glossHits('de','Hieb- und stichfest.', ['hieb- und stichfest']),['Hieb- und stichfest']);
+});
+
+test('multiword bank entries and long Japanese terms stay clickable as a whole', () => {
+  for (const lang of ['fr','it','de','ja','es']) {
+    const bankCtx = vm.createContext({window:{}});
+    vm.runInContext(fs.readFileSync('data/'+lang+'_vbank.js','utf8'),bankCtx);
+    const bank = Object.values(bankCtx.window)[0];
+    const dict = Object.create(null);
+    const prefixes = new Set();
+    for (const entry of Object.values(bank.by_level).flat()) {
+      const key = ctx.glossKey(entry.w);
+      dict[key] = entry;
+      ctx.addGlossPrefixes(prefixes,key,lang);
+    }
+    // Exclude labels with alternatives, placeholders or explanatory punctuation.
+    const pattern = lang === 'ja' ? /^[\p{L}々ー]{4,}$/u : /^[\p{L}'-]+( [\p{L}'-]+)+$/u;
+    const keys = Object.keys(dict).filter(key => pattern.test(key));
+    assert.ok(keys.length > 100);
+    for (const key of keys) {
+      const parts = ctx.segmentGloss(key,lang,dict,prefixes);
+      assert.ok(parts.length === 1 && parts[0].clickable && parts[0].text === key, key);
+    }
+  }
+});

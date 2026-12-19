@@ -215,6 +215,7 @@
     <div id="toast" class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-[70] px-4 py-2 rounded-full text-xs font-medium text-white bg-slate-900/90 shadow-lg"></div>
   </div>
 
+  <script src="./data/fill_zh.js"></script>
   <script src="./learning.js"></script>
   <script src="./speech.js"></script>
   <script src="./data/fr_800.js"></script>
@@ -3652,6 +3653,7 @@
       darkMode: Boolean(saved.darkMode),
       soundEnabled: saved.soundEnabled !== false,
       voicePrefs: saved.voicePrefs || {},
+      radioOn: Boolean(saved.radioOn),
       voiceEngine: saved.voiceEngine || "edge",
       ttsSpeed: Number(saved.ttsSpeed) || 1.0,
       edgeTtsUrl: saved.edgeTtsUrl || "",
@@ -3995,6 +3997,7 @@
           const avatarId = isRare ? pickUnique(rarePool) : pickUnique(gender === "male" ? malePool : femalePool);
           cast[sp] = {
             name: sp,
+            style: characterStyle(identity, cast),
             gender,
             slotIdx,
             isRare,
@@ -4081,6 +4084,7 @@
           darkMode: state.darkMode,
           soundEnabled: state.soundEnabled,
           voicePrefs: state.voicePrefs,
+          radioOn: state.radioOn,
           voiceEngine: state.voiceEngine,
           ttsSpeed: state.ttsSpeed,
           edgeTtsUrl: state.edgeTtsUrl,
@@ -4355,7 +4359,25 @@
       syncTTSPauseUI();
     }
 
+    let delivery = null;
+    function startDelivery(style) {
+      delivery = style || null;
+      if (state.session?.kind === "broadcast") radio.unlock();
+    }
+
+    function radioUnavailable() {
+      const s = state.session;
+      if (s?.kind !== "broadcast") return;
+      s.noRadio = true;
+      if (s.radioOn && !s.radioWarned) {
+        showToast("当前音源仅支持原声，使用本地模型可开启广播音效");
+        s.radioWarned = true;
+      }
+    }
+
     function stopAllTTS() {
+      radio.release();
+      delivery = null;
       speakSessionToken += 1;
       studio.cancel();
       if (ttsDialogueTimer) { clearTimeout(ttsDialogueTimer); ttsDialogueTimer = null; }
@@ -4420,8 +4442,7 @@
 
     function getTargetPlaybackSpeed(langCode, gender, slow) {
       const userBase = Math.max(0.8, Math.min(1.35, Number(state.ttsSpeed) || 1.0));
-      if (slow) return Number((0.78 * userBase).toFixed(2));
-      return userBase;
+      return Number((userBase * (slow ? 0.78 : 1) * (delivery?.pace || 1)).toFixed(2));
     }
 
     async function getSpeechClip(text, lang, gender, slot, slow) {
@@ -4482,6 +4503,10 @@
           audio.preload = "auto";
           audio.preservesPitch = true;
           audio.playbackRate = clip.speed;
+          if (state.session?.kind === "broadcast") {
+            state.session.noRadio = !radio.attach(audio, state.session.radioOn);
+            if (state.session.noRadio) radioUnavailable();
+          }
           activeAudio = audio;
           let doneCalled = false;
           const finish = () => {
@@ -4561,12 +4586,13 @@
           try { directAudio.preservesPitch = keepPitch; } catch (_) {}
           try { directAudio.webkitPreservesPitch = keepPitch; } catch (_) {}
           try { directAudio.mozPreservesPitch = keepPitch; } catch (_) {}
-          try { directAudio.playbackRate = rate; } catch (_) {}
+          try { directAudio.playbackRate = rate * (delivery?.pace || 1); } catch (_) {}
         };
         apply();
         directAudio.addEventListener("loadedmetadata", apply);
         directAudio.addEventListener("playing", apply);
         directAudio.src = url;
+        radioUnavailable();
         activeAudio = directAudio;
         let failed = false;
         const onFail = () => {
@@ -4607,6 +4633,7 @@
         applyRate();
         directAudio.addEventListener("loadedmetadata", applyRate);
         directAudio.src = url;
+        radioUnavailable();
         activeAudio = directAudio;
 
         let settled = false;
@@ -4662,6 +4689,8 @@
           utter.voice = nativeVoice;
           const shared = pair.male === pair.female;
           utter.pitch = (shared ? (gender === "male" ? 0.91 : 1.08) : 1) + (slotIdx && nativeVoice === primary ? 0.06 : 0);
+          radioUnavailable();
+          utter.pitch += delivery?.pitch || 0;
           utter.rate = getTargetPlaybackSpeed(langCode, gender, slow);
           utter.volume = 1.0;
           if (onDone) {
@@ -4681,11 +4710,12 @@
       }
     }
 
-    function speakText(text, langCode, slow = false, gender = null, onDone = null, slotIdx = 0) {
+    function speakText(text, langCode, slow = false, gender = null, onDone = null, slotIdx = 0, style = null) {
       const cleaned = cleanTextForTTS(text, langCode);
       if (!cleaned) { if (onDone) onDone(); return; }
       enforceMediaAudioSession();
       stopAllTTS();
+      startDelivery(style);
 
       const myToken = speakSessionToken;
       ttsPlaying = true;
@@ -4730,6 +4760,7 @@
         const seg = segments[idx];
         const txt = seg[langCode] || seg.text || "";
         const profile = cast[seg.speaker] || { gender: seg.gender || inferSpeakerGender(seg.speaker, idx), slotIdx: 0 };
+        startDelivery(profile.style);
         const cleaned = cleanTextForTTS(txt, langCode);
         const proceed = () => {
           if (seqToken !== speakSessionToken) return;
@@ -4743,7 +4774,7 @@
                   ttsResumeFn = null;
                   nextStep();
                 }
-              }, slow ? 600 : (segments[idx + 1].speaker === seg.speaker ? 100 : 240));
+              }, (segments[idx + 1].speaker === seg.speaker ? 100 : (cast[segments[idx + 1].speaker]?.style?.pause || 240)) + (slow ? 360 : 0));
             }
           } else {
             markTTSFinished(seqToken);
@@ -4887,7 +4918,7 @@
           (l.exercises || []).forEach(ex => list.push({ ...ex, _unitId: u.unit_id, _cefr: u.cefr_level, _lang: lang }));
         });
         if (u.immersion_content && u.immersion_content.comprehension_questions) {
-          u.immersion_content.comprehension_questions.forEach(q => list.push({ ...q, _unitId: u.unit_id, _cefr: u.cefr_level, _lang: lang }));
+          u.immersion_content.comprehension_questions.forEach(q => list.push({ ...q, type:"imm_fill_blank", _unitId: u.unit_id, _cefr: u.cefr_level, _lang: lang }));
         }
       });
       return mix(uniqueBy(list, exerciseKey));
@@ -5521,78 +5552,35 @@
       return copy.slice(0, 20);
     }
 
+    function renderFillCue(q) {
+      const {zh,line} = fillCue(q);
+      return `<div class="font-semibold leading-relaxed accent-text">${escapeHtml(zh)}</div>
+        ${line ? `<div class="text-base mt-2">${escapeHtml(line)}</div>` : ""}`;
+    }
+
     function buildClozeDeck() {
+      const lang = state.selectedLang;
+      const prefix = getStructuredMetaForLang(lang)?.keyPrefix;
+      const path = studyPath(getAllDetailedUnits(lang),lang);
+      const learned = path.filter(u => state.unitProgress[prefix + u.unit_id]?.completedCount);
+      const units = learned.length ? learned : path.slice(0,3);
       const deck = [];
-      const detailedForCloze = getAllDetailedUnits(state.selectedLang);
-      if (detailedForCloze.length > 0) {
-        const clozeLang = state.selectedLang;
-        detailedForCloze.forEach(u => {
-          (u.micro_lessons || []).forEach(ml => {
-            (ml.exercises || []).forEach(ex => {
-              if (ex.type === "fill_blank" && ex.options && ex.options.length >= 2) {
-                deck.push({
-                  id: ex.exercise_id,
-                  modeLabel: "单句填空",
-                  cefrLevel: u.cefr_level,
-                  dialogue: null,
-                  prompt: ex.prompt,
-                  audioText: ex.audio_text,
-                  options: ex.options,
-                  correctAnswer: ex.correct_answer,
-                  explanation: ex.explanation,
-                  rawEx: { ...ex, _cefr: u.cefr_level, _lang: clozeLang }
-                });
-              }
-            });
-          });
-          if (u.immersion_content && Array.isArray(u.immersion_content.script_segments) && u.immersion_content.script_segments.length >= 2) {
-            const segs = u.immersion_content.script_segments;
-            const q = (u.immersion_content.comprehension_questions || [])[0];
-            if (q && q.options && q.options.length >= 2) {
-              deck.push({
-                id: `dlg_${u.unit_id}`,
-                modeLabel: "对话选词",
-                cefrLevel: u.cefr_level,
-                dialogue: segs.slice(0, 2),
-                prompt: q.prompt,
-                audioText: q.audio_text || segs[0].fr || segs[0].it || segs[0].es || segs[0].ja || "",
-                options: q.options,
-                correctAnswer: q.correct_answer,
-                explanation: q.explanation,
-                rawEx: { ...q, _cefr: u.cefr_level, _lang: clozeLang }
-              });
-            }
-          }
-        });
-      } else {
-        const course = CURRICULUM.courses.find(c => c.language === state.selectedLang);
-        if (course) {
-          course.units.forEach(u => {
-            u.exercises.forEach(ex => {
-              if (ex.type === "fillInTheBlank" && ex.options && ex.options.length >= 2) {
-                deck.push({
-                  id: ex.id,
-                  modeLabel: "单句填空",
-                  cefrLevel: u.cefrLevel,
-                  dialogue: null,
-                  prompt: ex.prompt,
-                  audioText: ex.audioText,
-                  options: ex.options,
-                  correctAnswer: ex.correctAnswer,
-                  explanation: ex.explanation,
-                  rawEx: { ...ex, exercise_id: ex.id, correct_answer: ex.correctAnswer, error_category: "syntax", _cefr: u.cefrLevel, _lang: u.language }
-                });
-              }
-            });
-          });
+      for (const u of units) {
+        const words = (u.vocabulary || []).map(v => normalizeVocabItem(v, lang, u));
+        for (const v of words) {
+          if (!v.meaning || !v.term || v.term.includes('/')) continue;
+          const gap = contextGap(v, words, lang, u.cefr_level);
+          const rawEx = gap || {
+            type:'fill_blank', exercise_id:'recall_' + lang + '_' + v.id,
+            prompt:v.meaning, correct_answer:v.term, audio_text:v.term,
+            explanation:v.exampleSentence || v.meaning, error_category:'vocabulary'
+          };
+          deck.push({modeLabel:gap ? "语境填空" : "看中文拼写", cefrLevel:u.cefr_level,
+            prompt:rawEx.prompt, audioText:rawEx.audio_text, correctAnswer:rawEx.correct_answer,
+            explanation:rawEx.explanation, rawEx:{...rawEx, _lang:lang, _cefr:u.cefr_level}});
         }
       }
-      // Shuffle & cap at 20
-      for (let i = deck.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [deck[i], deck[j]] = [deck[j], deck[i]];
-      }
-      return deck.slice(0, 20);
+      return uniqueBy(mix(deck), item => item.correctAnswer.toLowerCase()).slice(0,20);
     }
 
     function attachSwipeHandler(el, onSwipeLeft, onSwipeRight) {
@@ -5658,8 +5646,8 @@
 
             <button type="button" id="fc-enter-cloze" class="card w-full p-4 text-left flex items-center justify-between gap-3 active:scale-[0.99] transition">
               <div class="space-y-1">
-                <div class="text-sm font-bold">选词填空</div>
-                <p class="text-xs" style="color:var(--muted)">包含单句与情景对话填空，卡片滑动切换</p>
+                <div class="text-sm font-bold">中文提示填空</div>
+                <p class="text-xs" style="color:var(--muted)">看中文写出目标词，提交后听原句</p>
               </div>
               <span class="text-xs font-semibold accent-text shrink-0">开始</span>
             </button>
@@ -5694,7 +5682,7 @@
         return;
       }
 
-      const sectionTitle = state.fcSection === "recent" ? "复习最近学过的词汇" : state.fcSection === "past100" ? "复习之前学过的词汇" : "选词填空";
+      const sectionTitle = state.fcSection === "recent" ? "复习最近学过的词汇" : state.fcSection === "past100" ? "复习之前学过的词汇" : "中文提示填空";
       const deck = state.fcDeck || [];
 
       if (!deck.length || state.fcIndex >= deck.length) {
@@ -5721,7 +5709,7 @@
       // Mode 3: Swipeable Cloze (Single sentence & Dialogue)
       if (state.fcSection === "cloze") {
         const item = deck[state.fcIndex];
-        const isCorrect = state.fcClozeChecked && state.fcClozeSelected === item.correctAnswer;
+        const isCorrect = state.fcClozeChecked && fillMatches(state.fcClozeSelected, item.rawEx);
 
         main.innerHTML = `
           <div class="space-y-3">
@@ -5734,37 +5722,12 @@
             <div id="fc-swipe-card" class="swipe-card card p-5 space-y-4">
               <div class="flex items-center justify-between text-xs">
                 <span class="font-semibold accent-text">${escapeHtml(item.modeLabel)} · ${escapeHtml(item.cefrLevel)}</span>
-                ${item.audioText ? `<button type="button" id="fc-cloze-speak" class="px-2.5 py-1 rounded-full accent-soft flex items-center gap-1">${SVG.speaker}<span>朗读</span></button>` : ""}
+                ${state.fcClozeChecked && item.audioText ? `<button type="button" id="fc-cloze-speak" class="px-2.5 py-1 rounded-full accent-soft flex items-center gap-1">${SVG.speaker}<span>朗读</span></button>` : ""}
               </div>
 
-              ${item.dialogue ? `
-                <div class="card-sub p-3 space-y-2 text-xs">
-                  ${(() => {
-                    if (!item._cast) item._cast = assignDialogueCast(item.dialogue);
-                    return item.dialogue.map(seg => {
-                      const prof = item._cast[seg.speaker] || { avatarSrc: DIALOGUE_AVATARS["1"] };
-                      return `<div class="flex items-start gap-2.5"><img src="${prof.avatarSrc}" alt="${escapeHtml(seg.speaker)}" class="w-8 h-8 rounded-full object-cover border bg-white shrink-0" style="border-color:var(--border);" /><div class="pt-0.5 leading-relaxed"><span class="font-semibold accent-text">${escapeHtml(seg.speaker)}：</span>${escapeHtml(seg.fr || seg.de || seg.it || seg.es || seg.ja || "")}</div></div>`;
-                    }).join("");
-                  })()}
-                </div>
-              ` : ""}
-
-              <div class="text-sm font-semibold leading-relaxed">${escapeHtml(item.prompt)}</div>
-
-              <div class="space-y-2">
-                ${item.options.map(opt => {
-                  const sel = state.fcClozeSelected === opt;
-                  let style = "";
-                  if (state.fcClozeChecked) {
-                    if (opt === item.correctAnswer) style = "border-color:#22c55e; background:rgba(34,197,94,0.10); border-width:1.5px;";
-                    else if (sel) style = "border-color:#ef4444; background:rgba(239,68,68,0.10); border-width:1.5px;";
-                  } else if (sel) {
-                    style = "border-color:var(--accent); background:var(--accent-soft); border-width:1.5px;";
-                  }
-                  return `<button type="button" data-cloze-opt="${escapeHtml(opt)}" class="w-full px-3.5 py-3 rounded-xl text-left text-sm font-medium card transition" style="${style}">${escapeHtml(opt)}</button>`;
-                }).join("")}
-              </div>
-
+              ${renderFillCue(item.rawEx)}
+              <input id="fc-answer" class="card-sub p-3 w-full text-base" lang="${state.selectedLang}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="填写${LANG_META[state.selectedLang].name}" value="${escapeHtml(state.fcClozeSelected || '')}" ${state.fcClozeChecked ? 'disabled' : ''}>
+              ${state.fcClozeChecked ? "" : '<button id="fc-check" class="w-full accent-bg rounded-xl py-3">检查</button>'}
               ${state.fcClozeChecked ? `
                 <details class="card-sub px-3 py-2.5">
                   <summary class="flex items-center justify-between text-xs font-medium" style="color:var(--muted)">
@@ -5786,22 +5749,23 @@
 
         document.getElementById("fc-back-hub").addEventListener("click", () => { SoundFX.tap(); stopAllTTS(); state.fcSection = "hub"; renderFlashcards(); });
         const sp = document.getElementById("fc-cloze-speak");
-        if (sp) sp.addEventListener("click", () => { if (item.dialogue) { if (!item._cast) item._cast = assignDialogueCast(item.dialogue); playDialogueSequence(item.dialogue, state.selectedLang, item._cast, false); } else { speakText(item.audioText, state.selectedLang, false); } });
-
-        main.querySelectorAll("[data-cloze-opt]").forEach(btn => {
-          btn.addEventListener("click", () => {
-            if (state.fcClozeChecked) return;
-            state.fcClozeSelected = btn.dataset.clozeOpt;
+        if (sp) sp.onclick = () => speakText(item.audioText, state.selectedLang);
+        const input = main.querySelector('#fc-answer');
+        const check = main.querySelector('#fc-check');
+        if (check) {
+          input.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) check.click(); };
+          check.onclick = () => {
+            if (!input.value.trim()) return showToast('请先填写答案');
+            state.fcClozeSelected = input.value.trim();
             state.fcClozeChecked = true;
-            if (state.fcClozeSelected === item.correctAnswer) {
-              SoundFX.correct();
-            } else {
+            if (fillMatches(input.value,item.rawEx)) SoundFX.correct();
+            else {
               SoundFX.wrong();
-              if (item.rawEx) recordMistake(item.rawEx, state.selectedLang, item.cefrLevel, state.fcClozeSelected);
+              recordMistake(item.rawEx,state.selectedLang,item.cefrLevel,input.value);
             }
             renderFlashcards();
-          });
-        });
+          };
+        }
 
         const advanceCloze = () => {
           SoundFX.tap();
@@ -6288,7 +6252,7 @@
           showToast(`${getExamLabel(lvl, bLang)} 当前筛选的新题已全部做完，可进入题库复习模块！`);
           return;
         }
-        pool = uniqueBy(mix(undone), exerciseKey).slice(0, goal);
+        pool = uniqueBy(mix(undone), q => q.prompt.replace(/_{2,}/g, "_").trim().toLowerCase()).slice(0, goal);
       } else if (mode === "review_due") {
         pool = mix(all).filter(q => {
           const r = state.qbankRecords[q.id];
@@ -6365,7 +6329,7 @@
 
       const q = s.items[s.idx];
       const pct = Math.round((s.idx / s.items.length) * 100);
-      const readSentence = q.prompt.replace(/____/g, q.answer);
+      const readSentence = /_{2,}/.test(q.prompt) ? q.prompt.replace(/_{2,}/g, q.answer) : q.answer;
 
       container.innerHTML = `
         <div class="px-4 pt-3 pb-2.5 flex items-center gap-3 shrink-0" style="border-bottom:1px solid var(--border);">
@@ -6380,14 +6344,14 @@
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5">
               <span class="px-2 py-0.5 rounded-md text-[11px] font-bold accent-soft">${escapeHtml(q.exam)}</span>
-              <span class="text-[11px] font-medium" style="color:var(--muted)">${escapeHtml(q.section)} · ${q.type === "mcq" ? "单选题" : "填空题"}</span>
+              <span class="text-[11px] font-medium" style="color:var(--muted)">${escapeHtml(q.section || q.category || q.level)} · ${q.type === "mcq" ? "单选题" : "填空题"}</span>
             </div>
-            <button type="button" id="qb-audio" class="p-2 rounded-lg accent-soft" title="朗读整句">${SVG.speaker}</button>
+            <button type="button" id="qb-audio" ${q.type === "fill" && !s.checked ? "hidden disabled" : ""} class="p-2 rounded-lg accent-soft" title="朗读整句">${SVG.speaker}</button>
           </div>
 
           <div class="card p-4 space-y-2">
-            <div class="text-[15px] font-semibold leading-relaxed whitespace-pre-line">${escapeHtml(q.prompt)}</div>
-            ${q.zh_hint ? `<div class="text-xs" style="color:var(--muted)">提示：${escapeHtml(q.zh_hint)}</div>` : ""}
+            <div class="text-[15px] font-semibold leading-relaxed whitespace-pre-line">${q.type === "fill" ? renderFillCue(q) : escapeHtml(q.prompt)}</div>
+            ${q.type !== "fill" && q.zh_hint ? `<div class="text-xs" style="color:var(--muted)">提示：${escapeHtml(q.zh_hint)}</div>` : ""}
           </div>
 
           ${q.type === "mcq" ? `
@@ -6458,7 +6422,7 @@
           const inp = document.getElementById("qb-fill-input");
           inp.focus();
           inp.addEventListener("input", () => { s.typed = inp.value; });
-          inp.addEventListener("keydown", e => { if (e.key === "Enter") document.getElementById("qb-check").click(); });
+          inp.addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) document.getElementById("qb-check").click(); });
           container.querySelectorAll("[data-qb-acc]").forEach(btn => btn.addEventListener("click", () => {
             s.typed = (inp.value || "") + btn.dataset.qbAcc;
             inp.value = s.typed;
@@ -6468,7 +6432,7 @@
         document.getElementById("qb-check").addEventListener("click", () => {
           const userVal = q.type === "mcq" ? s.selected : s.typed;
           if (!String(userVal || "").trim()) { showToast("请先选择或填写答案"); return; }
-          const ok = normalizeFrAns(userVal) === normalizeFrAns(q.answer);
+          const ok = q.type === "fill" ? fillMatches(userVal,q) : normalizeFrAns(userVal) === normalizeFrAns(q.answer);
           s.checked = true;
           s.isCorrect = ok;
           if (ok) { s.correct += 1; SoundFX.correct(); } else { SoundFX.wrong(); }
@@ -8718,7 +8682,7 @@
                   <img src="${prof.avatarSrc}" alt="${escapeHtml(seg.speaker)}" class="w-10 h-10 rounded-full object-cover border bg-white shrink-0" style="border-color:var(--border);" />
                   <div class="flex-1 min-w-0 space-y-1">
                     <div class="flex items-center justify-between gap-2">
-                      <span class="text-xs font-semibold accent-text">${escapeHtml(seg.speaker)} <span class="font-normal opacity-70">${prof.gender === "male" ? "♂" : "♀"}</span></span>
+                      <span class="text-xs font-semibold accent-text">${escapeHtml(seg.speaker)} <span class="font-normal opacity-70">${prof.gender === "male" ? "♂" : "♀"} · ${prof.style?.name || "自然"}</span></span>
                       <button type="button" data-imm-seg="${i}" class="p-1.5 rounded-lg accent-soft">${SVG.speaker}</button>
                     </div>
                     ${s.blindMode ? `<div data-imm-hint="${i}" class="text-xs italic" style="color:var(--muted)">${isActive ? (ttsPaused ? "已暂停 · 点击继续播放" : "正在播放 · 点击暂停") : "盲听中 · 点击播放此段"}</div>` : `<div class="text-sm font-medium leading-relaxed">${renderClickableSentence(seg.fr || seg.de || seg.it || seg.es || seg.ja || "", s.lang)}</div>`}
@@ -8772,7 +8736,7 @@
             state.session.activeSegIdx = -1;
             updateSegmentActiveHighlight("imm", -1);
           }
-        }, prof.slotIdx || 0);
+        }, prof.slotIdx || 0, prof.style);
       };
 
       container.querySelectorAll("[data-imm-card]").forEach(card => card.addEventListener("click", (e) => {
@@ -8791,7 +8755,7 @@
           title: `Unit ${String(u.unit_id).padStart(3, "0")} · 理解测验`,
           lang: s.lang, cefr: u.cefr_level, progressKey: s.progKey,
           unitId: u.unit_id,
-          exercises: mix(imm.comprehension_questions).map(q => ({ ...q, _cefr: u.cefr_level, _lang: s.lang }))
+          exercises: mix(imm.comprehension_questions).map(q => ({ ...q, type:"imm_fill_blank", _cefr: u.cefr_level, _lang: s.lang }))
         });
       });
     }
@@ -8933,6 +8897,7 @@
       const cast = assignDialogueCast(segs);
       state.session = {
         kind: "broadcast",
+        radioOn: Boolean(state.radioOn),
         lang,
         item,
         segs,
@@ -8977,6 +8942,7 @@
               <button type="button" id="imm-play-pause" class="px-2.5 py-1.5 rounded-lg text-xs font-medium card" style="opacity:0.45;" disabled>暂停</button>
             </div>
             <div class="flex items-center gap-1.5">
+              <button type="button" id="bc-radio" role="switch" aria-checked="${s.radioOn}" class="px-2.5 py-1.5 rounded-lg text-xs font-medium ${s.radioOn ? "accent-bg" : "card"}">广播音效 · ${s.radioOn ? "开" : "关"}</button>
               <button type="button" id="bc-toggle-blind" class="px-2.5 py-1.5 rounded-lg text-xs font-medium ${s.blindMode ? "accent-bg" : "card"}">${s.blindMode ? "显示原文" : "盲听"}</button>
               <button type="button" id="bc-toggle-zh" class="px-2.5 py-1.5 rounded-lg text-xs font-medium ${s.showZh ? "accent-bg" : "card"}">${s.showZh ? "隐藏译文" : "译文"}</button>
             </div>
@@ -9023,6 +8989,20 @@
       if (pauseBtn) pauseBtn.addEventListener("click", () => { SoundFX.tap(); togglePauseTTS(); updateSegmentActiveHighlight("bc", s.activeSegIdx); });
       syncTTSPauseUI();
       document.getElementById("bc-toggle-blind").addEventListener("click", () => { SoundFX.tap(); s.blindMode = !s.blindMode; renderBroadcastView(); });
+      document.getElementById("bc-radio").onclick = e => {
+        s.radioOn = state.radioOn = !s.radioOn;
+        radio.unlock();
+        radio.enable(s.radioOn);
+        if (s.noRadio && s.radioOn) {
+          s.radioWarned = false;
+          radioUnavailable();
+        }
+        e.currentTarget.setAttribute("aria-checked", String(s.radioOn));
+        e.currentTarget.textContent = "广播音效 · " + (s.radioOn ? "开" : "关");
+        e.currentTarget.classList.toggle("accent-bg", s.radioOn);
+        e.currentTarget.classList.toggle("card", !s.radioOn);
+        saveState();
+      };
       document.getElementById("bc-toggle-zh").addEventListener("click", () => { SoundFX.tap(); s.showZh = !s.showZh; renderBroadcastView(); });
 
       const handleBcTap = (idx) => {
@@ -9041,7 +9021,7 @@
             state.session.activeSegIdx = -1;
             updateSegmentActiveHighlight("bc", -1);
           }
-        }, prof.slotIdx || 0);
+        }, prof.slotIdx || 0, prof.style);
       };
 
       container.querySelectorAll("[data-bc-card]").forEach(card => card.addEventListener("click", (e) => {
@@ -9125,8 +9105,8 @@
     }
 
     const TYPE_LABELS = {
-      vocab_match: "词义匹配", listen_select: "听音选词", fill_blank: "选词填空",
-      fillInTheBlank: "选词填空", sentence_reorder: "语序重组", sentenceBuild: "翻译组句",
+      vocab_match: "词义匹配", listen_select: "听音选词", fill_blank: "中文提示填空",
+      fillInTheBlank: "中文提示填空", sentence_reorder: "语序重组", sentenceBuild: "翻译组句",
       translate_to_fr: "汉译法", translate_to_target: "汉译目标语", translate_to_it: "汉译意", translate_to_zh: "外译中理解", imm_fill_blank: "语境理解选择", dictation: "拼写听写", speechShadowing: "语音跟读"
     };
 
@@ -9261,11 +9241,12 @@
       const tipText = ex._lessonTip || s.grammarTip;
       const catInfo = ERROR_CATEGORIES[ex.error_category] || null;
 
-      const rawIsChoice = ["vocab_match", "listen_select", "fill_blank", "fillInTheBlank", "imm_fill_blank", "translate_to_zh"].includes(exType);
+      const typedFill = ["fill_blank","fillInTheBlank"].includes(exType) && !(s.lang !== "ja" && /[一-龥]/.test(correctAns));
+      const rawIsChoice = !typedFill && ["vocab_match", "listen_select", "fill_blank", "fillInTheBlank", "imm_fill_blank", "translate_to_zh"].includes(exType);
       const isChoice = rawIsChoice && Array.isArray(ex.options) && ex.options.length > 0;
       const fallbackDict = rawIsChoice && !(Array.isArray(ex.options) && ex.options.length > 0);
       const isBuilder = ["sentence_reorder", "sentenceBuild", "translate_to_fr", "translate_to_target", "translate_to_it"].includes(exType);
-      const isDict = exType === "dictation" || fallbackDict;
+      const isDict = typedFill || exType === "dictation" || fallbackDict;
       const isSpeech = exType === "speechShadowing";
 
       let bodyHtml = "";
@@ -9309,7 +9290,7 @@
       } else if (isDict) {
         bodyHtml = `
           <div class="space-y-3">
-            <input id="ex-dict-input" type="text" lang="${meta.bcp47}" inputmode="text" enterkeyhint="done" spellcheck="false" value="${escapeHtml(s.dictationInput)}" ${s.checked ? "disabled" : ""} placeholder="输入 ${meta.name} 拼写" autocomplete="off" autocorrect="off" autocapitalize="none" class="w-full px-4 py-3.5 rounded-xl text-base card outline-none border-2" style="border-color:var(--accent);" />
+            <input id="ex-dict-input" type="text" lang="${meta.bcp47}" inputmode="text" enterkeyhint="done" spellcheck="false" value="${escapeHtml(s.dictationInput)}" ${s.checked ? "disabled" : ""} placeholder="${typedFill ? "填写" : "听写"}${meta.name}" autocomplete="off" autocorrect="off" autocapitalize="none" class="w-full px-4 py-3.5 rounded-xl text-base card outline-none border-2" style="border-color:var(--accent);" />
             <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               ${meta.accents.map(ch => `<button type="button" data-ex-char="${escapeHtml(ch)}" class="px-3 py-2 rounded-lg text-sm font-semibold card shrink-0">${escapeHtml(ch)}</button>`).join("")}
             </div>
@@ -9365,9 +9346,9 @@
           ` : ""}
 
           <div class="card p-4 space-y-2.5">
-            <div class="text-base font-semibold leading-snug">${(ex._clickablePrompt || exType === "translate_to_zh") ? renderClickableSentence(ex.prompt, s.lang) : escapeHtml(ex.prompt)}</div>
+            <div class="text-base font-semibold leading-snug">${typedFill ? renderFillCue(ex) : (ex._clickablePrompt || exType === "translate_to_zh") ? renderClickableSentence(ex.prompt, s.lang) : escapeHtml(ex.prompt)}</div>
             ${(ex._clickablePrompt || exType === "translate_to_zh") ? `<div class="text-[11px]" style="color:var(--muted)">提示：点击句中任意成分可查看词义与语法解释</div>` : ""}
-            ${audioText ? `
+            ${audioText && (!typedFill || s.checked) ? `
               <div class="flex items-center gap-2 pt-0.5 flex-wrap">
                 <button type="button" id="ex-speak-norm" class="px-3 py-1.5 rounded-lg text-xs font-semibold accent-soft flex items-center gap-1">${SVG.speaker}<span>朗读</span></button>
                 <button type="button" id="ex-speak-slow" class="px-3 py-1.5 rounded-lg text-xs font-medium card-sub" style="color:var(--text)">慢速</button>
@@ -9424,6 +9405,9 @@
 
       const dictIn = document.getElementById("ex-dict-input");
       if (dictIn) {
+        dictIn.onkeydown = e => {
+          if (!s.checked && e.key === "Enter" && !e.isComposing) document.getElementById("ex-primary-btn").click();
+        };
         dictIn.addEventListener("input", e => {
           s.dictationInput = e.target.value;
           const pb = document.getElementById("ex-primary-btn");
@@ -9464,7 +9448,7 @@
 
           if (isChoice) { userAns = s.selectedOption || ""; passed = userAns === correctAns; }
           else if (isBuilder) { userAns = s.builtTokens.join(s.lang === "ja" ? "" : " "); passed = validPool.includes(normalizeText(userAns)); }
-          else if (isDict) { userAns = s.dictationInput.trim(); passed = validPool.includes(normalizeText(userAns)); }
+          else if (isDict) { userAns = s.dictationInput.trim(); passed = typedFill ? fillMatches(userAns,ex) : validPool.includes(normalizeText(userAns)); }
           else if (isSpeech) { userAns = s.transcript; const sim = similarityScore(userAns, correctAns); s.similarity = sim; passed = sim >= 0.72; }
 
           s.checked = true;

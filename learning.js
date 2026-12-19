@@ -24,6 +24,13 @@ function exerciseKey(q) {
 }
 
 function prepareQuestion(q) {
+  if (q.type === 'fill') {
+    // Some grammar stems embed the alternatives in the question itself.
+    const prompt = q.prompt.replace(/([_]{2,})\s*[（(][^()（）]*[/／][^()（）]*[）)]/gu,'$1');
+    if (q.id === 'q_A1_254') return {...q, prompt:"Le dimanche, je fais les ____ au supermarché.",
+      options:[], answer:"courses", explanation:"faire les courses 表示购买日用品。"};
+    return {...q, prompt, options:[]};
+  }
   if (!Array.isArray(q.options)) return {...q};
   // Repeated tokens are essential in sentence assembly.
   const tokens = ['sentence_reorder', 'sentenceBuild','translate_to_fr','translate_to_target','translate_to_it'].includes(q.type);
@@ -69,7 +76,7 @@ function firstConversation(lang) {
   }));
 }
 
-// Build a listening gap only when the exact word occurs once in the example.
+// Build a written gap only when the exact word occurs once in the example.
 // Don't replace substrings inside longer words or guess inflected spellings.
 function contextGap(v, unit, lang, level) {
   if (!v.exampleSentence || !v.term || !v.exampleTranslation) return null;
@@ -81,15 +88,11 @@ function contextGap(v, unit, lang, level) {
   if (lang !== 'ja' && /[\p{L}\p{M}]/u.test((line[at-1] || '') + (line[end] || ''))) return null;
   const prompt = v.exampleSentence.slice(0, at) + '____' + v.exampleSentence.slice(end);
   if (!/\p{L}/u.test(prompt)) return null;
-  const other = uniqueBy(mix(unit).filter(x => x.term && x.term.toLowerCase() !== target && x.meaning !== v.meaning),
-    x => x.term.toLowerCase()).slice(0,3);
-  if (other.length < 2) return null;
   return {
     exercise_id: ['gap',lang,v.unitId,v.id || target].join('_'),
-    type:'fill_blank', error_category:'listening',
-    prompt:'听原句，补全空缺词 · ' + prompt,
+    type:'fill_blank', error_category:'vocabulary',
+    prompt, zh_hint:v.exampleTranslation,
     audio_text:v.exampleSentence, correct_answer:v.exampleSentence.slice(at,end),
-    options:[v.exampleSentence.slice(at,end), ...other.map(x => x.term)],
     explanation:v.exampleSentence + ' · ' + v.exampleTranslation,
     _lang:lang, _cefr:level
   };
@@ -107,4 +110,30 @@ function updateUnitProgress(prev, lesson, accuracy) {
     bestAccuracy: Math.max(prev?.bestAccuracy || 0, complete ? score : 0),
     lastStudiedTs: Date.now()
   };
+}
+
+function fillCue(q) {
+  const gloss = (q.explanation || '').match(/(?:意为|意思是|表示)\s*[“「『]([^”」』]+)[”」』]|[（(]([一-龥][^）)]{1,50})[）)]/u);
+  const meaningHint = gloss && (gloss[1] || gloss[2]);
+  const zh = fillTranslations[q.id] || fillTranslations[q.target_knowledge_id] ||
+    (q.type === 'fill' && !/[一-龥]/.test(q.prompt) && /[一-龥]/.test(meaningHint || '') ? meaningHint : q.zh_hint) || '';
+  const prompt = q.prompt.replace(/^(选择|选出)/, '写出').replace(/（填入正确助词或语法表达）$/, '');
+  const goal = prompt.match(/目标义：(.+)）$/);
+  if (goal) return {zh:goal[1], line:''};
+  const meaning = prompt.match(/与「(.+?)」匹配.*?例句语义：(.+)）$/);
+  if (meaning) return {zh:meaning[1], line:meaning[2]};
+  const translation = prompt.match(/（([^（）]+)）$/);
+  if (translation && /_{2,}/.test(prompt) && /[一-龥]/.test(translation[1]) && !zh) {
+    return {zh:translation[1], line:prompt.slice(0,translation.index)};
+  }
+  if (!zh || !/[一-龥]/.test(zh)) return {zh:prompt, line:''};
+  return {zh, line:prompt};
+}
+
+function fillMatches(input, q) {
+  const clean = value => String(value ?? '').normalize('NFKC').trim().toLowerCase()
+    .replace(/[’‘`]/g,"'").replace(/\s+/g,' ').replace(/[。.!！?？]+$/u,'');
+  const value = clean(input);
+  return !!value && [q.correct_answer ?? q.answer ?? q.correctAnswer, ...(q.accepted_answers || q.acceptedAnswers || [])]
+    .some(answer => clean(answer) === value);
 }

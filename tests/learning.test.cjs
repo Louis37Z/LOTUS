@@ -53,7 +53,7 @@ for (const lang of ['fr','it','de','ja','es']) test(lang + ' course integrity', 
       const q = ctx.contextGap(v,vocabulary,lang,u.cefr_level);
       if (!q) continue;
       gaps++;
-      assert.ok(q.options.includes(q.correct_answer));
+      assert.equal(q.zh_hint,v.exampleTranslation); assert.equal(q.options,undefined);
       assert.ok(q.prompt.replace('____',q.correct_answer).endsWith(v.exampleSentence));
     }
     for(const ex of u.micro_lessons?.flatMap(l=>l.exercises)||u.immersion_content?.comprehension_questions||[]) {
@@ -63,4 +63,36 @@ for (const lang of ['fr','it','de','ja','es']) test(lang + ' course integrity', 
   }
   assert.ok(gaps>0);
   console.log(lang,path.length,'units,',gaps,'context questions available');
+});
+
+load('data/fill_zh.js');
+test('typed gaps preserve accents, kana voicing, and accepted alternatives', () => {
+  assert.ok(ctx.fillMatches('  L’école ',{answer:"l'école"}));
+  assert.ok(ctx.fillMatches(' alternate ',{answer:'word',accepted_answers:['alternate']}));
+  assert.ok(!ctx.fillMatches('は',{answer:'ば'}));
+  assert.ok(!ctx.fillMatches('ou',{answer:'où'}));
+  assert.ok(!ctx.fillMatches('  ',{answer:'word'}));
+});
+
+test('all five banks supply Chinese cues and no fill options', () => {
+  for (const lang of ['fr','it','de','ja','es']) {
+    load('data/'+lang+'_qbank.js');
+    const bank = Object.values(ctx.window).find(x=>x.language===lang && x.by_level);
+    const fills = Object.values(bank.by_level).flat().filter(q=>q.type==='fill');
+    assert.ok(fills.length);
+    for(const raw of fills) {
+      const q = ctx.prepareQuestion(raw);
+      assert.equal(q.options.length,0);
+      assert.match(ctx.fillCue(q).zh, /[一-龥]/,q.id);
+      assert.ok(ctx.fillMatches(q.answer,q));
+    }
+  }
+});
+
+test('different characters get contrasting delivery even with the same voice gender', () => {
+  load('speech.js');
+  const style = ctx.characterStyle('a',{});
+  const other = ctx.characterStyle('e',{a:{style}});
+  assert.notEqual(style.pace,other.pace);
+  assert.notEqual(style.pause,other.pause);
 });

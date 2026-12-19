@@ -7,7 +7,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: lotus-say-v1
+  group: lotus-say-others
   cancel-in-progress: false
 jobs:
   render:
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lang: [fr, de, it, es, ja]
+        lang: [de, it, es, ja]
         shard: [0, 1, 2, 3]
     env:
       SUPERTONIC_MODEL_REVISION: 3cadd1ee6394adea1bd021217a0e650ede09a323

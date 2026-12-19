@@ -22,6 +22,7 @@ for(const lang of process.argv.slice(2)) {
   require('../data/'+lang+'_'+(lang==='it'?880:800));
   require('../data/'+lang+'_qbank');
   require('../data/'+lang+'_vbank');
+  const prefix="LOTUS_BUILTIN_"+(lang==="fr"?"":lang.toUpperCase()+"_");
   const table=new Map();
   function add(raw,profile={}) {
     const text=ctx.cleanTextForTTS(raw,lang);
@@ -46,8 +47,8 @@ for(const lang of process.argv.slice(2)) {
     for(const [pr,f] of t.rows) {add(pr.split('/')[0]+' '+f);add(f);}
   for(const source of [window.LOTUS_BUILTIN_MEDIA,window.LOTUS_BUILTIN_QBMEDIA])
     for(const r of source[lang].readings) for(const p of r.paragraphs||[r]) add(p.text);
-  for(const v of Object.values(window.LOTUS_BUILTIN_VBANK.by_level).flat()) {add(v.w);add(v.e);}
-  for(const q of Object.values(window.LOTUS_BUILTIN_QBANK.by_level).flat())
+  for(const v of Object.values(window[prefix+'VBANK'].by_level).flat()) {add(v.w);add(v.e);}
+  for(const q of Object.values(window[prefix+'QBANK'].by_level).flat())
     add(/_{2,}/.test(q.prompt)?q.prompt.replace(/_{2,}/g,q.answer):q.answer);
   console.error(lang,table.size);
   for(const entry of table.values()) console.log(JSON.stringify(entry));

@@ -12,11 +12,12 @@ self.onmessage = async ({data}) => {
   if (running) return;
   running = true;
   while (pending) {
-    const {id, text, lang, voice, speed} = pending;
+    const {id, text, lang, voice, speed, warm} = pending;
     pending = null;
     try {
       model ??= (await loadTextToSpeech(root + '/onnx', {executionProviders:['wasm']},
         (_, step, total) => postMessage({step, total}))).textToSpeech;
+      if (warm) { postMessage({ready:true}); continue; }
       if (pending) continue;
       if (!styles.has(voice)) styles.set(voice, await loadVoiceStyle([root + '/voice_styles/' + voice + '.json']));
       const {wav, duration} = await model.call(text, lang, styles.get(voice), 6, speed);

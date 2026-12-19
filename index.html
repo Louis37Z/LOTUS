@@ -208,7 +208,7 @@
     </div>
 
     <!-- Bottom Sheet Root -->
-    <div id="tts-float-ctrl" class="hidden fixed right-4 bottom-20 z-50 flex items-center gap-1.5 px-3 py-2 rounded-full shadow-lg card" style="border:1.5px solid var(--accent);"><button type="button" id="tts-float-toggle" class="text-xs font-semibold accent-text px-1">暂停</button><span style="color:var(--border)">|</span><button type="button" id="tts-float-stop" class="text-xs font-medium px-1" style="color:var(--muted)">停止</button></div>
+    <div id="tts-float-ctrl" class="hidden fixed right-4 bottom-20 z-50 flex items-center gap-1.5 px-3 py-2 rounded-full shadow-lg card" style="z-index:55;border:1.5px solid var(--accent);"><span data-voice-status class="text-xs truncate" style="max-width:42vw"></span><button type="button" id="tts-float-toggle" class="text-xs font-semibold accent-text px-1">暂停</button><span style="color:var(--border)">|</span><button type="button" id="tts-float-stop" class="text-xs font-medium px-1" style="color:var(--muted)">停止</button></div>
   <div id="token-gloss-pop" role="status" class="hidden fixed inset-x-4 bottom-24 z-50 max-w-md mx-auto card p-3.5 shadow-2xl space-y-2" style="z-index:60;border:1.5px solid var(--accent);"></div>
   <div id="sheet-root"></div>
 
@@ -221,6 +221,7 @@
   <script src="./gloss.js"></script>
   <script src="./study.js"></script>
   <script src="./speech.js"></script>
+  <script src="./playback.js"></script>
   <script src="./data/tts_config.js"></script>
   <script src="./data/fr_vbank.js"></script>
   <script src="./data/de_vbank.js"></script>
@@ -3648,7 +3649,7 @@
       soundEnabled: saved.soundEnabled !== false,
       voicePrefs: saved.voicePrefs || {},
       radioOn: Boolean(saved.radioOn),
-      voiceEngine: saved.voiceEngine || "edge",
+      voiceEngine: ["native","studio","online_formant"].includes(saved.voiceEngine) ? saved.voiceEngine : "edge",
       ttsSpeed: Number(saved.ttsSpeed) || 1.0,
       edgeTtsUrl: saved.edgeTtsUrl || "",
       qbankLevel: saved.qbankLevel || "A1",
@@ -4314,7 +4315,7 @@
     let ttsPlaying = false;
     let ttsPaused = false;
     let ttsDialogueTimer = null;
-    let ttsNativeFireTimer = null;
+
     let ttsResumeFn = null;
 
     function syncTTSPauseUI() {
@@ -4346,6 +4347,7 @@
       if (token !== speakSessionToken) return;
       ttsPlaying = false;
       ttsPaused = false;
+      voiceStatus(lastSource ? "上次播放 · " + lastSource : "尚未播放");
       ttsResumeFn = null;
       syncTTSPauseUI();
     }
@@ -4355,7 +4357,7 @@
       if (!ttsPaused) {
         ttsPaused = true;
         if (ttsDialogueTimer) { clearTimeout(ttsDialogueTimer); ttsDialogueTimer = null; }
-        if (ttsNativeFireTimer) { clearTimeout(ttsNativeFireTimer); ttsNativeFireTimer = null; }
+
         if (activeAudio) {
           try { activeAudio.pause(); } catch (_) {}
         } else if ("speechSynthesis" in window && window.speechSynthesis.speaking) {
@@ -4368,7 +4370,7 @@
           ttsResumeFn = null;
           fn();
         } else if (activeAudio) {
-          try { activeAudio.play().catch(() => {}); } catch (_) {}
+          resumeMedia?.();
         } else if ("speechSynthesis" in window && window.speechSynthesis.paused) {
           try { window.speechSynthesis.resume(); } catch (_) {}
         }
@@ -4396,12 +4398,14 @@
       radio.release();
       delivery = null;
       speakSessionToken += 1;
+      cancelAttempt?.();
       studio.cancel();
       if (ttsDialogueTimer) { clearTimeout(ttsDialogueTimer); ttsDialogueTimer = null; }
-      if (ttsNativeFireTimer) { clearTimeout(ttsNativeFireTimer); ttsNativeFireTimer = null; }
+
       ttsResumeFn = null;
       ttsPlaying = false;
       ttsPaused = false;
+      voiceStatus(lastSource ? "上次播放 · " + lastSource : "尚未播放");
       if (activeAudio) {
         try { activeAudio.pause(); activeAudio.src = ""; } catch (_) {}
         activeAudio = null;
@@ -4438,7 +4442,7 @@
       }
     };
     const edgeAudioBlobCache = new Map();
-    let lastEdgeErrorToastAt = 0;
+
     let edgeRetryAt = 0;
 
     const DEFAULT_EDGE_TTS_URL = "https://hehuatts.louiszhuo37.workers.dev";
@@ -4457,42 +4461,31 @@
       return ["edge","smart"].includes(state.voiceEngine) && Date.now() >= edgeRetryAt && Boolean(getEdgeTtsBaseUrl());
     }
 
-    function getTargetPlaybackSpeed(langCode, gender, slow) {
+    function getTargetPlaybackSpeed(langCode, gender, slow, style=delivery) {
       const userBase = Math.max(0.8, Math.min(1.35, Number(state.ttsSpeed) || 1.0));
-      return Number((userBase * (slow ? 0.78 : 1) * (delivery?.pace || 1)).toFixed(2));
+      return Number((userBase * (slow ? 0.78 : 1) * (style?.pace || 1)).toFixed(2));
     }
 
-    async function getSpeechClip(text, lang, gender, slot, slow) {
-      const index = introductions[lang]?.indexOf(text) ?? -1;
-      if (index >= 0 && slot === 0 && gender === (index % 2 ? "male" : "female")) {
-        return {url: `./audio/${lang}${index}.mp3`, speed:getTargetPlaybackSpeed(lang, gender, slow)};
-      }
-      if (state.voiceEngine === "studio") {
-        return {url: await studio.synthesize(text, lang, gender, slot, getTargetPlaybackSpeed(lang, gender, slow)), speed:1};
-      }
-      return {url: await fetchEdgeAudioUrl(text, getEdgeVoiceName(lang, gender, slot), slow, lang, gender), speed:1};
+    const edgePending = new Map();
+    function fetchEdgeAudioUrl(text,voice,targetMult) {
+      const key = JSON.stringify([getEdgeTtsBaseUrl(),text,voice,targetMult]);
+      if (!edgePending.has(key)) edgePending.set(key,downloadEdge(text,voice,targetMult).finally(()=>edgePending.delete(key)));
+      return edgePending.get(key);
     }
-
-    function usesSpeechClip(text, lang, gender, slot) {
-      const line = introductions[lang]?.indexOf(text) ?? -1;
-      return state.voiceEngine === "studio" || canUseEdgeTTS() || (line >= 0 && !slot && gender === (line % 2 ? "male" : "female"));
-    }
-
-    async function fetchEdgeAudioUrl(text, voice, slow, langCode, gender) {
+    async function downloadEdge(text,voice,targetMult) {
       const base = getEdgeTtsBaseUrl();
-      const targetMult = getTargetPlaybackSpeed(langCode, gender, slow);
       const pct = Math.round((targetMult - 1.0) * 100);
       const rate = (pct >= 0 ? "+" : "") + pct + "%";
       const key = `${base}|${voice}|${rate}|${text}`;
       if (edgeAudioBlobCache.has(key)) return edgeAudioBlobCache.get(key);
       const endpoint = `${base}/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voice)}&rate=${encodeURIComponent(rate)}`;
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 9000);
+      const timer = setTimeout(() => ctrl.abort(), 4000);
       try {
         const res = await fetch(endpoint, { signal: ctrl.signal });
-        clearTimeout(timer);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
+        clearTimeout(timer);
         if (!blob || blob.size < 100) throw new Error("Empty audio");
         const objUrl = URL.createObjectURL(blob);
         if (edgeAudioBlobCache.size > 140) {
@@ -4504,227 +4497,15 @@
         return objUrl;
       } catch (e) {
         clearTimeout(timer);
+        if (base === getEdgeTtsBaseUrl()) edgeRetryAt = Date.now() + 15000;
         throw e;
       }
-    }
-
-    function speakWithClips(cleaned, langCode, slow, gender, onDone, slotIdx = 0, myToken = speakSessionToken, onFallback = null) {
-      const chunks = splitTTSChunks(cleaned, langCode === "ja" ? 110 : 280);
-      const playChunk = async (idx) => {
-        if (myToken !== speakSessionToken) return;
-        if (idx >= chunks.length) { if (onDone) onDone(); return; }
-        try {
-          const clip = await getSpeechClip(chunks[idx], langCode, gender, slotIdx, slow);
-          if (myToken !== speakSessionToken) return;
-          const audio = new Audio(clip.url);
-          audio.preload = "auto";
-          audio.preservesPitch = true;
-          audio.playbackRate = clip.speed;
-          if (state.session?.kind === "broadcast") {
-            state.session.noRadio = !radio.attach(audio, state.session.radioOn);
-            if (state.session.noRadio) radioUnavailable();
-          }
-          activeAudio = audio;
-          let doneCalled = false;
-          const finish = () => {
-            if (doneCalled || myToken !== speakSessionToken) return;
-            doneCalled = true;
-            playChunk(idx + 1);
-          };
-          audio.onended = finish;
-          const fail = () => {
-            if (doneCalled || myToken !== speakSessionToken) return;
-            doneCalled = true;
-            activeAudio = null;
-            if (onFallback) onFallback(); else if (onDone) onDone();
-          };
-          audio.onerror = fail;
-          const play = () => {
-            if (myToken === speakSessionToken) audio.play().catch(fail);
-          };
-          if (ttsPaused) ttsResumeFn = play;
-          else play();
-        } catch (err) {
-          if (myToken !== speakSessionToken) return;
-          if (state.voiceEngine !== "studio") edgeRetryAt = Date.now() + 60000;
-          if (Date.now() - lastEdgeErrorToastAt > 8000) {
-            lastEdgeErrorToastAt = Date.now();
-            showToast(`语音接口异常（${err && err.message ? err.message : "网络/跨域"}），已自动切换备用语音`);
-          }
-          if (onFallback) onFallback(); else if (onDone) onDone();
-        }
-      };
-      playChunk(0);
-    }
-
-    function shouldUseOnlineRealVoices(langCode, gender) {
-      const mode = state.voiceEngine || "smart";
-      if (mode === "online_formant") return true;
-      if (mode === "native" || mode === "studio" || resolveGenderVoicePair(langCode).all.length >= 2) return false;
-      // Smart mode: whenever male/female distinction is needed and the device lacks 2 genuinely distinct NATURAL voices,
-      // route directly to Online Real Studio Male/Female Human Voices (Mathieu/Lea, Hans/Vicki, Giorgio/Bianca, etc.)
-      if (gender === "male" || gender === "female") {
-        const pair = resolveGenderVoicePair(langCode);
-        return !pair.hasNaturalPair;
-      }
-      return false;
     }
 
     function getOnlineRealVoiceName(langCode, gender, slotIdx = 0) {
       const cfg = ONLINE_REAL_VOICES[langCode] || ONLINE_REAL_VOICES.fr;
       if (gender === "male") return cfg.male[slotIdx % cfg.male.length];
       return cfg.female[slotIdx % cfg.female.length];
-    }
-
-    function speakWithGoogleFallbackTTS(cleaned, langCode, slow, gender, onDone, slotIdx = 0, myToken = speakSessionToken) {
-      const tl = (VOICE_LANG_META[langCode] || LANG_META[langCode]) ? langCode : "fr";
-      const chunks = splitTTSChunks(cleaned, 170);
-      const playChunk = (idx) => {
-        if (myToken !== speakSessionToken) return;
-        if (idx >= chunks.length) { if (onDone) onDone(); return; }
-        const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(chunks[idx])}`;
-        const directAudio = new Audio();
-        directAudio.referrerPolicy = "no-referrer";
-        directAudio.preload = "auto";
-        const userBase = Math.max(0.85, Math.min(1.25, Number(state.ttsSpeed) || 1.0));
-        const isMale = gender === "male";
-        const isSecondFemale = gender === "female" && (slotIdx % 2 === 1);
-        const keepPitch = slow ? !isMale : (!isMale && !isSecondFemale);
-        let rate;
-        if (isMale) {
-          const maleBase = slotIdx % 2 === 1 ? 0.89 : 0.86;
-          rate = slow ? 0.74 : Number(Math.max(0.82, Math.min(1.02, maleBase * userBase)).toFixed(2));
-        } else if (isSecondFemale && !slow) {
-          rate = Number(Math.max(0.95, Math.min(1.22, 1.06 * userBase)).toFixed(2));
-        } else {
-          rate = slow ? Number((0.78 * userBase).toFixed(2)) : Number(userBase.toFixed(2));
-        }
-        const apply = () => {
-          try { directAudio.preservesPitch = keepPitch; } catch (_) {}
-          try { directAudio.webkitPreservesPitch = keepPitch; } catch (_) {}
-          try { directAudio.mozPreservesPitch = keepPitch; } catch (_) {}
-          try { directAudio.playbackRate = rate * (delivery?.pace || 1); } catch (_) {}
-        };
-        apply();
-        directAudio.addEventListener("loadedmetadata", apply);
-        directAudio.addEventListener("playing", apply);
-        directAudio.src = url;
-        radioUnavailable();
-        activeAudio = directAudio;
-        let failed = false;
-        const onFail = () => {
-          if (failed || myToken !== speakSessionToken) return;
-          failed = true;
-          activeAudio = null;
-          if (!speakWithStrictNativeTTS(cleaned, langCode, slow, gender, onDone, slotIdx, myToken)) {
-            if (onDone) onDone();
-          }
-        };
-        directAudio.onended = () => { if (myToken === speakSessionToken) playChunk(idx + 1); };
-        directAudio.onerror = onFail;
-        const p = directAudio.play();
-        if (p && typeof p.catch === "function") p.catch(onFail);
-      };
-      playChunk(0);
-    }
-
-    // Tier 1: Real Studio Male & Female Human Voices (Polly Mathieu/Lea/Celine, Hans/Vicki/Marlene, Giorgio/Bianca/Carla, Enrique/Lucia, Takumi/Mizuki)
-    function speakWithOnlineRealVoice(cleaned, langCode, slow, gender, onDone, slotIdx = 0, myToken = speakSessionToken, allowNativeFallback = true) {
-      const voiceName = getOnlineRealVoiceName(langCode, gender || "female", slotIdx);
-      const chunks = splitTTSChunks(cleaned, 175);
-
-      const playChunk = (idx) => {
-        if (myToken !== speakSessionToken) return;
-        if (idx >= chunks.length) { if (onDone) onDone(); return; }
-        const url = `https://api.streamelements.com/kappa/v2/speech?voice=${encodeURIComponent(voiceName)}&text=${encodeURIComponent(chunks[idx])}`;
-        const directAudio = new Audio();
-        directAudio.referrerPolicy = "no-referrer";
-        directAudio.preload = "auto";
-        const baseSpeed = getTargetPlaybackSpeed(langCode, gender, slow);
-        const rate = slow ? baseSpeed : Number((baseSpeed * (gender === "male" && slotIdx % 2 === 1 ? 1.04 : 1.0)).toFixed(2));
-        const applyRate = () => {
-          try { directAudio.preservesPitch = true; } catch (_) {}
-          try { directAudio.webkitPreservesPitch = true; } catch (_) {}
-          try { directAudio.playbackRate = rate; } catch (_) {}
-        };
-        applyRate();
-        directAudio.addEventListener("loadedmetadata", applyRate);
-        directAudio.src = url;
-        radioUnavailable();
-        activeAudio = directAudio;
-
-        let settled = false;
-        let started = false;
-        const watchdog = setTimeout(() => {
-          if (!started && !settled && !ttsPaused && myToken === speakSessionToken) onFail();
-        }, 3200);
-
-        const onFail = () => {
-          clearTimeout(watchdog);
-          if (settled || myToken !== speakSessionToken) return;
-          settled = true;
-          try { directAudio.pause(); directAudio.src = ""; } catch (_) {}
-          activeAudio = null;
-          const pair = resolveGenderVoicePair(langCode);
-          if (allowNativeFallback && pair.distinct && speakWithStrictNativeTTS(cleaned, langCode, slow, gender, onDone, slotIdx, myToken)) {
-            return;
-          }
-          speakWithGoogleFallbackTTS(cleaned, langCode, slow, gender, onDone, slotIdx, myToken);
-        };
-
-        directAudio.onplaying = () => { started = true; clearTimeout(watchdog); applyRate(); };
-        directAudio.onended = () => {
-          clearTimeout(watchdog);
-          if (settled || myToken !== speakSessionToken) return;
-          settled = true;
-          playChunk(idx + 1);
-        };
-        directAudio.onerror = onFail;
-
-        const playPromise = directAudio.play();
-        if (playPromise && typeof playPromise.catch === "function") {
-          playPromise.catch(onFail);
-        }
-      };
-
-      playChunk(0);
-    }
-
-    function speakWithStrictNativeTTS(cleaned, langCode, slow, gender = null, onDone = null, slotIdx = 0, myToken = speakSessionToken) {
-      const meta = VOICE_LANG_META[langCode] || LANG_META[langCode];
-      const bcp47 = meta ? meta.bcp47 : "fr-FR";
-      const pair = resolveGenderVoicePair(langCode);
-      const primary = gender === "male" ? pair.male : (gender === "female" ? pair.female : pair.all[0]);
-      const spare = pair.all.filter(v => v !== pair.male && v !== pair.female);
-      const nativeVoice = slotIdx ? spare[(slotIdx - 1) * 2 + Number(gender === "male")] || spare[0] || primary : primary;
-      if (!("speechSynthesis" in window) || !nativeVoice) return false;
-      try {
-        const fire = () => {
-          if (myToken !== speakSessionToken) return;
-          const utter = new SpeechSynthesisUtterance(cleaned);
-          utter.lang = nativeVoice.lang || bcp47;
-          utter.voice = nativeVoice;
-          const shared = pair.male === pair.female;
-          utter.pitch = (shared ? (gender === "male" ? 0.91 : 1.08) : 1) + (slotIdx && nativeVoice === primary ? 0.06 : 0);
-          radioUnavailable();
-          utter.pitch += delivery?.pitch || 0;
-          utter.rate = getTargetPlaybackSpeed(langCode, gender, slow);
-          utter.volume = 1.0;
-          if (onDone) {
-            utter.onend = () => { if (myToken === speakSessionToken) onDone(); };
-            utter.onerror = () => { if (myToken === speakSessionToken) onDone(); };
-          }
-          activeUtter = utter;
-          window._lotusActiveUtter = utter;
-          window.speechSynthesis.speak(utter);
-          if (window.speechSynthesis.paused) window.speechSynthesis.resume();
-        };
-        ttsResumeFn = fire;
-        ttsNativeFireTimer = setTimeout(() => { ttsNativeFireTimer = null; if (!ttsPaused && myToken === speakSessionToken) { ttsResumeFn = null; fire(); } }, 60);
-        return true;
-      } catch (_) {
-        return false;
-      }
     }
 
     function speakText(text, langCode, slow = false, gender = null, onDone = null, slotIdx = 0, style = null) {
@@ -4739,28 +4520,12 @@
       ttsPaused = false;
       syncTTSPauseUI();
       const finishSingle = () => { markTTSFinished(myToken); if (onDone) onDone(); };
-      const fallbackSingle = () => {
-        if (shouldUseOnlineRealVoices(langCode, gender)) {
-          speakWithOnlineRealVoice(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken, true);
-          return;
-        }
-        const meta = VOICE_LANG_META[langCode] || LANG_META[langCode];
-        const bcp47 = meta ? meta.bcp47 : "fr-FR";
-        const nativeVoice = pickStrictNativeVoice(bcp47, gender, langCode);
-        if (nativeVoice && speakWithStrictNativeTTS(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken)) {
-          return;
-        }
-        speakWithOnlineRealVoice(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken, false);
-      };
-      if (usesSpeechClip(cleaned, langCode, gender, slotIdx)) {
-        speakWithClips(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken, fallbackSingle);
-        return;
-      }
-      fallbackSingle();
+      playSpeech(cleaned,langCode,slow,gender,finishSingle,slotIdx,myToken);
     }
 
     // Keep turn changes shorter than the pauses used for shadowing.
     function playDialogueSequence(segments, langCode, cast, slow = false, onActiveIndex = null) {
+      enforceMediaAudioSession();
       stopAllTTS();
       const seqToken = speakSessionToken;
       ttsPlaying = true;
@@ -4800,21 +4565,17 @@
         };
         if (!cleaned) { proceed(); return; }
         const slotIdx = profile.slotIdx || 0;
-        const fallbackSeq = () => {
-          if (shouldUseOnlineRealVoices(langCode, profile.gender)) {
-            speakWithOnlineRealVoice(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken, true);
-            return;
-          }
-          if (speakWithStrictNativeTTS(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken)) {
-            return;
-          }
-          speakWithOnlineRealVoice(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken, false);
-        };
-        if (usesSpeechClip(cleaned, langCode, profile.gender, slotIdx)) {
-          speakWithClips(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken, fallbackSeq);
-          return;
-        }
-        fallbackSeq();
+        playSpeech(cleaned,langCode,slow,profile.gender,proceed,slotIdx,seqToken,() => {
+          const following = segments[idx+1];
+          if (!following || !canUseEdgeTTS()) return;
+          const p = cast[following.speaker];
+          if (!p) return;
+          const text = cleanTextForTTS(following[langCode] || following.text,langCode);
+          if (!text || bundledLine(text,langCode,p.gender,p.slotIdx)) return;
+          const chunk = splitTTSChunks(text,langCode==="ja"?110:170)[0];
+          const speed = getTargetPlaybackSpeed(langCode,p.gender,slow,p.style);
+          fetchEdgeAudioUrl(chunk,getEdgeVoiceName(langCode,p.gender,p.slotIdx),speed).catch(()=>{});
+        });
       };
       playNext(0);
     }
@@ -7224,7 +6985,7 @@
           <div class="card overflow-hidden divide-y" style="border-color:var(--border);">
             <button type="button" id="set-voice-gender" class="w-full px-4 py-3.5 flex items-center justify-between text-left" style="border-color:var(--border);">
               <div class="text-sm font-semibold">语音设置</div>
-              <span class="text-xs font-semibold accent-text">配置</span>
+              <span class="text-xs font-semibold accent-text">${voiceLabels[state.voiceEngine]} · ${state.ttsSpeed}×</span>
             </button>
 
             <button type="button" id="set-toggle-sound" class="w-full px-4 py-3.5 flex items-center justify-between text-left" style="border-color:var(--border);">
@@ -7419,110 +7180,53 @@
         `<option value="${escapeHtml(v.voiceURI)}" ${selectedVoice && v.voiceURI === selectedVoice.voiceURI ? "selected" : ""}>${escapeHtml(v.name)} (${escapeHtml(v.lang)})</option>`
       ).join("");
 
-      const curEngine = state.voiceEngine || "edge";
-      const ov = ONLINE_REAL_VOICES[lang] || ONLINE_REAL_VOICES.fr;
-      const ev = EDGE_TTS_VOICES[lang] || EDGE_TTS_VOICES.fr;
-      const edgeUrl = getEdgeTtsBaseUrl();
-      const engineBadge = canUseEdgeTTS()
-        ? "云端语音"
-        : curEngine === "studio" ? "Supertonic 3"
-        : (curEngine === "online_formant"
-          ? `在线备用 ♂${ov.male[0]}/♀${ov.female[0]}`
-          : (curEngine === "native" ? "仅本机" : "自动回退"));
+      const mode = state.voiceEngine;
       openSheet("语音设置", `
-        <div class="space-y-3 text-xs">
-          <div class="card p-3 space-y-2.5">
-            <button type="button" data-vg-engine="studio" class="w-full rounded-xl p-3 text-left ${curEngine === "studio" ? "accent-bg" : "accent-soft"}">
-              <strong>Supertonic 3 · 五语共用一个模型</strong><br>
-              ${curEngine === "studio" ? "已选用 · 点击试听加载" : "启用本地合成"} · 首次约 290 MB，建议使用 Wi-Fi
-            </button>
-            <p>语音由 AI 合成。模型在设备上运行，下载后由浏览器缓存。合成失败时自动尝试备用语音。<a class="underline" href="./vendor/MODEL-LICENSE.txt" target="_blank" rel="noopener">模型许可</a></p>
-            <div class="grid grid-cols-3 gap-1.5">
-              <button type="button" data-vg-engine="edge" class="py-2 px-1 rounded-lg text-[11px] font-bold transition ${(curEngine === "edge" || curEngine === "smart") ? "btn-primary" : "btn-secondary"}">Edge-TTS</button>
-              <button type="button" data-vg-engine="online_formant" class="py-2 px-1 rounded-lg text-[11px] font-bold transition ${curEngine === "online_formant" ? "btn-primary" : "btn-secondary"}">在线备用</button>
-              <button type="button" data-vg-engine="native" class="py-2 px-1 rounded-lg text-[11px] font-bold transition ${curEngine === "native" ? "btn-primary" : "btn-secondary"}">仅本机</button>
-            </div>
-            ${(curEngine === "edge" || curEngine === "smart") ? `
-              <div class="space-y-1.5 pt-1">
-                <div class="text-[11px] font-medium" style="color:var(--muted)">Edge-TTS Worker 地址（支持男1/男2/女1/女2）</div>
-                <div class="flex items-center gap-1.5">
-                  <input id="vg-edge-url" type="url" value="${escapeHtml(state.edgeTtsUrl || window.LOTUS_EDGE_TTS_URL || DEFAULT_EDGE_TTS_URL)}" placeholder="https://xxx.workers.dev" class="flex-1 px-2.5 py-2 rounded-lg card-sub text-xs outline-none" style="border:1px solid var(--border); color:var(--text);" />
-                  <button type="button" id="vg-edge-save" class="px-3 py-2 rounded-lg text-xs font-semibold accent-bg shrink-0">保存</button>
-                </div>
-                <div class="text-[11px]" style="color:var(--muted)">
-                  ${edgeUrl ? `已配置 · ${meta.name}：♂ ${ev.male.map(x => x.split("-")[2].replace("Neural","")).join("/")} · ♀ ${ev.female.map(x => x.split("-")[2].replace("Neural","")).join("/")}` : "未填写地址时将自动回退至在线/本机语音"}
-                </div>
-              </div>
-            ` : ""}
+        <div class="space-y-3 text-sm">
+          <div class="card p-3 space-y-2">
+            <strong>${meta.name} · ${voiceLabels[mode]}</strong>
+            <div data-voice-status class="text-xs accent-text">${escapeHtml(lastSource ? "上次播放 · "+lastSource : "尚未播放")}</div>
+            <p class="text-xs">初次见面使用内置示范。播放时显示实际音源，角色自动分配音色。</p>
+            <button id="vg-test-duet" class="w-full accent-bg rounded-xl py-2">试听双人对话</button>
           </div>
-          <div class="grid grid-cols-5 gap-1.5">
-            ${Object.entries(VOICE_LANG_META).map(([code, m]) => `
-              <button type="button" data-vg-lang="${code}" class="py-1.5 rounded-lg text-[11px] font-bold transition ${code === lang ? "btn-primary" : "btn-secondary"}">${m.name}</button>
-            `).join("")}
-          </div>
-          <div class="card p-3.5 space-y-2.5">
-            <div class="flex items-center justify-between">
-              <span class="font-semibold">${meta.name} (${meta.bcp47})</span>
-              <span class="font-semibold ${pair.hasNaturalPair ? "text-emerald-600" : "accent-text"}">${engineBadge}</span>
-            </div>
-            ${pair.all.length ? `
-              <div class="space-y-2 pt-1">
-                <div>
-                  <label class="block text-[11px] font-medium mb-1" style="color:var(--muted)">本机备选男声 ♂</label>
-                  <select id="vg-male-sel" class="w-full px-3 py-2 rounded-lg card-sub text-xs" style="border:1px solid var(--border); color:var(--text);">${opts(pair.male)}</select>
-                </div>
-                <div>
-                  <label class="block text-[11px] font-medium mb-1" style="color:var(--muted)">本机备选女声 ♀</label>
-                  <select id="vg-female-sel" class="w-full px-3 py-2 rounded-lg card-sub text-xs" style="border:1px solid var(--border); color:var(--text);">${opts(pair.female)}</select>
-                </div>
-              </div>
-            ` : `<div style="color:var(--muted)">当前浏览器未检测到本地${meta.name}语音，可选择多声线合成（${ov.male[0]} ♂ / ${ov.female.join("·")} ♀）。</div>`}
-            <div class="flex items-center justify-between gap-2 pt-1">
-              <span class="text-[11px] font-medium" style="color:var(--muted)">常规语速</span>
-              <div class="flex items-center gap-1">
-                ${[0.9, 1.0, 1.1, 1.2].map(sp => `
-                  <button type="button" data-vg-speed="${sp}" class="px-2.5 py-1 rounded-lg text-[11px] font-bold ${(Number(state.ttsSpeed) || 1.0) === sp ? "btn-primary" : "btn-secondary"}">${sp}x</button>
-                `).join("")}
-              </div>
-            </div>
-            <div class="grid grid-cols-2 gap-2 pt-1">
-              <button type="button" id="vg-test-male" class="py-2.5 rounded-xl font-semibold btn-secondary">试听男声 ♂</button>
-              <button type="button" id="vg-test-female" class="py-2.5 rounded-xl font-semibold btn-secondary">试听女声 ♀</button>
-            </div>
-            <button type="button" id="vg-test-duet" class="w-full py-2.5 rounded-xl font-semibold btn-primary">试听 4 人声线（男1 / 女1 / 男2 / 女2）</button>
-          </div>
-          ${!pair.distinct ? `
-            <div class="card-sub p-3 leading-relaxed" style="color:var(--muted)">
-              提示：在 iPhone/macOS 可前往「系统设置 → 辅助功能 → 朗读内容 → 声音」下载对应语种的男女声包（如法语 Thomas/Amélie、意语 Luca/Alice、德语 Markus/Anna）。
-            </div>
-          ` : ""}
-        </div>
-      `);
-
-      document.querySelectorAll("[data-vg-engine]").forEach(btn => btn.addEventListener("click", () => {
-        SoundFX.tap();
+          <div class="flex gap-2 items-center">语速 ${[0.8,1,1.15,1.3].map(sp=>`<button data-vg-speed="${sp}" class="flex-1 rounded-xl py-2 ${sp===state.ttsSpeed?'accent-bg':'card-sub'}">${sp}×</button>`).join('')}</div>
+          <label class="block">首选语音
+            <select id="vg-mode" class="w-full card-sub p-3 mt-2">${Object.entries(voiceLabels).map(([id,label])=>`<option value="${id}" ${mode===id?'selected':''}>${label}</option>`).join('')}</select>
+          </label>
+          <p id="model-status" class="text-xs">${mode==='studio'?studio.status():mode==='native'?'使用设备提供的语音，请先安装对应语言。':'在线合成会发送朗读文本。加载失败时自动尝试备用音源。'}</p>
+          ${mode==='studio'?'<a class="text-xs accent-text" href="./vendor/MODEL-LICENSE.txt" target="_blank">模型许可</a>':''}
+          <details class="card p-3 text-xs space-y-2"><summary>高级设置 · 本机音色与云端地址</summary>
+            ${pair.all.length ? `男声<select class="w-full card-sub p-2" id="vg-male-sel">${opts(pair.male)}</select>
+            女声<select class="w-full card-sub p-2" id="vg-female-sel">${opts(pair.female)}</select>`:'未检测到本机音色'}
+            <div>Edge 服务地址</div><input class="card-sub w-full p-2" id="vg-edge-url" value="${escapeHtml(getEdgeTtsBaseUrl())}">
+            <button id="vg-edge-save" class="accent-text py-2">保存地址并使用自动模式</button>
+          </details>
+        </div>`);
+      document.getElementById("vg-mode").onchange = e => {
         stopAllTTS();
-        edgeRetryAt = 0;
-        state.voiceEngine = btn.dataset.vgEngine;
+        if (e.target.value === "studio" && !studio.ready() && !confirm("Supertonic 3 首次加载约 290 MB，建议使用 Wi-Fi。加载期间会使用备用语音，可能将文本发送到在线服务。现在加载吗？")) {
+          e.target.value = mode;
+          return;
+        }
+        state.voiceEngine = e.target.value;
+        if (state.voiceEngine === "studio") studio.warm();
         saveState();
         renderAll();
         openVoiceGenderSheet(lang);
-      }));
+      };
       const edgeSaveBtn = document.getElementById("vg-edge-save");
       if (edgeSaveBtn) edgeSaveBtn.addEventListener("click", () => {
         SoundFX.tap();
         const inp = document.getElementById("vg-edge-url");
         state.edgeTtsUrl = (inp ? inp.value : "").trim().replace(/\/+$/, "").replace(/\/tts$/i, "");
         edgeRetryAt = 0;
+        stopAllTTS();
         state.voiceEngine = "edge";
         saveState();
+        renderAll();
         showToast(state.edgeTtsUrl ? "已保存 Edge-TTS 地址" : "已清空地址，将使用自动回退");
         openVoiceGenderSheet(lang);
       });
-      document.querySelectorAll("[data-vg-lang]").forEach(btn => btn.addEventListener("click", () => {
-        SoundFX.tap();
-        openVoiceGenderSheet(btn.dataset.vgLang);
-      }));
       const mSel = document.getElementById("vg-male-sel");
       const fSel = document.getElementById("vg-female-sel");
       if (mSel) mSel.addEventListener("change", () => {
@@ -7537,12 +7241,12 @@
         saveState();
         renderAll();
       });
-      document.getElementById("vg-test-male").addEventListener("click", () => speakText(meta.sampleM, lang, false, "male", null, 0));
-      document.getElementById("vg-test-female").addEventListener("click", () => speakText(meta.sampleF, lang, false, "female", null, 0));
       document.querySelectorAll("[data-vg-speed]").forEach(btn => btn.addEventListener("click", () => {
         SoundFX.tap();
+        stopAllTTS();
         state.ttsSpeed = Number(btn.dataset.vgSpeed) || 1.0;
         saveState();
+        renderAll();
         openVoiceGenderSheet(lang);
       }));
       document.getElementById("vg-test-duet").addEventListener("click", () => {
@@ -8234,7 +7938,7 @@
               ${firstConversation(lang).map(line => `<div class="mt-1">${line.speaker} · ${line[lang]}<br><small>${line.zh}</small></div>`).join("")}` : ""}
           </div>
           ${uid === 1 ? soundLesson(lang) : ""}
-          ${state.voiceEngine !== "studio" ? `<button id="studio-setup" class="text-xs accent-text py-2">语音设置 · 五语共用 Supertonic 3</button>` : ""}
+          <button id="studio-setup" class="text-xs accent-text py-2">语音 · ${voiceLabels[state.voiceEngine]} · ${state.ttsSpeed}×</button>
           ${lessons.map(l => `
             <button type="button" data-launch-ml="${l.lesson_index}" class="card ${l === recommended ? "lesson-next" : ""} w-full p-3.5 text-left flex items-center justify-between gap-3">
               <div class="space-y-0.5 min-w-0">
@@ -9627,6 +9331,15 @@
       showToast(state.soundEnabled ? "已开启按键音效" : "已静音");
     });
 
+    if (state.voiceEngine === "studio") studio.warm();
+    if (canUseEdgeTTS()) {
+      const link = document.createElement("link");
+      link.rel = "preconnect";
+      link.href = getEdgeTtsBaseUrl();
+      link.crossOrigin = "anonymous";
+      document.head.append(link);
+    }
+    window.speechSynthesis?.getVoices();
     renderAll();
     hydrateBuiltinCoursesAsync().then(() => CourseDB.loadAll()).then(() => renderAll());
   </script>

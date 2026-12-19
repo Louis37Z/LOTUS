@@ -15,6 +15,52 @@ def check(page):
     page.wait_for_selector('#continue-path')
     assert not any(page.evaluate("""performance.getEntriesByType('resource')
         .map(entry => /(_qbank|de_800|it_880|ja_800|es_800)\\.js/.test(entry.name))"""))
+    page.click('#tab-settings')
+    page.click('#set-voice-gender')
+    assert page.input_value('#vg-mode') == 'edge'
+    page.select_option('#vg-mode','native')
+    assert page.input_value('#vg-mode') == 'native'
+    page.select_option('#vg-mode','edge')
+    page.click('#sheet-close-btn')
+    page.click('#tab-path')
+    page.click('#continue-path')
+    # Simulate mobile autoplay denial once on the second real MP3.
+    page.evaluate("""() => {
+        window.turns = [];
+        const original = HTMLMediaElement.prototype.play;
+        window.originalPlay = original;
+        let blocked = false;
+        HTMLMediaElement.prototype.play = function() {
+            if (this.src.endsWith('fr1.mp3') && !blocked) {
+                blocked = true;
+                return Promise.reject(new DOMException('Gesture required','NotAllowedError'));
+            }
+            if (this.src.includes('/audio/fr')) {
+                this.addEventListener('ended', () => turns.push(this.src.slice(-7)), {once:true});
+            }
+            return original.call(this);
+        };
+    }""")
+    page.click('#meet')
+    page.wait_for_function('ttsPaused')
+    assert page.evaluate('turns') == ['fr0.mp3']
+    page.click('#tts-float-toggle')
+    page.wait_for_function('!ttsPlaying')
+    assert page.evaluate('turns') == ['fr0.mp3','fr1.mp3','fr2.mp3','fr3.mp3']
+    page.evaluate('() => { HTMLMediaElement.prototype.play = originalPlay; }')
+    page.click('#sheet-close-btn')
+    # Failed second cloud clip must retry only that turn via the backup.
+    page.route('**/tts?**', lambda r: r.fulfill(status=503) if 'second' in r.request.url
+               else r.fulfill(path='audio/fr0.mp3', content_type='audio/mpeg',headers={'Access-Control-Allow-Origin':'*'}))
+    page.route('**/kappa/v2/speech?**',lambda r: r.fulfill(path='audio/fr1.mp3',content_type='audio/mpeg'))
+    page.evaluate("""() => {
+        window.steps = [];
+        playDialogueSequence([{speaker:'A',fr:'first'},{speaker:'B',fr:'second'}],
+            'fr',{A:{gender:'male'},B:{gender:'female'}},false,i=>steps.push(i));
+    }""")
+    page.wait_for_function('!ttsPlaying')
+    assert page.evaluate('steps') == [0,1,-1]
+    assert page.evaluate("lastSource.startsWith('在线') || lastSource.startsWith('系统')")
     page.evaluate("openStructuredStartSheet('fr',4)")
     phrase = page.locator("[data-imm-card] [data-gloss-tok=\"s'il vous plaît\"]")
     assert phrase.count() == 2

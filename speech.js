@@ -1,6 +1,12 @@
 // One model, independent voice styles. The worker owns the large ONNX sessions.
 const studio = (() => {
   let worker, current, serial = 0;
+  let loaded = false, loadingTimer, message = '首次约 290 MB，建议使用 Wi-Fi';
+  function update(text) {
+    message = text;
+    const el = document.getElementById('model-status');
+    if (el && state.voiceEngine === 'studio') el.textContent = text;
+  }
   const clips = new Map();
   function cancel() {
     if (!current) return;
@@ -9,6 +15,9 @@ const studio = (() => {
     current = null;
   }
   function fail() {
+    clearTimeout(loadingTimer);
+    loaded = false;
+    update('本地加载失败，暂用备用语音。重新选择可重试。');
     worker?.terminate();
     worker = null;
     if (current) {
@@ -23,12 +32,27 @@ const studio = (() => {
     if (clips.has(key)) return Promise.resolve(clips.get(key));
     cancel();
     return new Promise((resolve,reject) => {
+      current = {id:++serial, key, resolve, reject, timer:setTimeout(fail, 15000)};
+      worker.postMessage({id:serial, text, lang, voice, speed});
+    });
+  }
+  function warm() {
+    if (worker) return;
+    update('首次约 290 MB · 正在加载，暂用备用语音');
+    try {
       if (!worker) {
         worker = new Worker('./speech-worker.js', {type:'module'});
         worker.onerror = fail;
         worker.onmessage = ({data}) => {
+          if (data.ready) {
+            clearTimeout(loadingTimer);
+            loaded = true;
+            update('本地模型已就绪 · 五语共用');
+            return;
+          }
+          if (data.error && !loaded) return fail();
           if (data.step) {
-            showToast('本地语音加载中 · ' + data.step + '/' + data.total);
+            update('加载中 ' + data.step + '/' + data.total + ' · 暂用备用语音');
             return;
           }
           if (!current || data.id !== current.id) return;
@@ -45,11 +69,11 @@ const studio = (() => {
           current = null;
         };
       }
-      current = {id:++serial, key, resolve, reject, timer:setTimeout(fail, 240000)};
-      worker.postMessage({id:serial, text, lang, voice, speed});
-    });
+      loadingTimer = setTimeout(fail,240000);
+      worker.postMessage({warm:true});
+    } catch { fail(); }
   }
-  return {synthesize, cancel};
+  return {synthesize, cancel, warm, ready:()=>loaded, status:()=>message};
 })();
 
 // A character keeps the same pace and pause length on replay.

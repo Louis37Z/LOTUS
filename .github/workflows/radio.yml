@@ -1,0 +1,48 @@
+name: Render broadcast library
+on:
+  workflow_dispatch:
+  push:
+    branches: [improve/broadcast-library, main]
+    paths: [data/qb_media.js, tools/render_radio.py, .github/workflows/radio.yml]
+permissions:
+  contents: write
+concurrency:
+  group: lotus-radio-v1
+  cancel-in-progress: false
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [fr, de, it, es, ja]
+        shard: [0, 1]
+    env:
+      SUPERTONIC_MODEL_REVISION: 3cadd1ee6394adea1bd021217a0e650ede09a323
+      BRANCH: radio-v1-${{ matrix.lang }}-${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          pip install supertonic==1.3.1 onnxruntime==1.32.0
+      - name: Publish complete programs in small batches
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin "$BRANCH"; then
+            git fetch origin "$BRANCH"
+            git restore --source FETCH_HEAD --worktree -- library
+          fi
+          for start in {0..45..5}; do
+            python tools/render_radio.py --lang ${{ matrix.lang }} --shard ${{ matrix.shard }} --start "$start" --limit 5 --out library
+            git add library
+            if ! git diff --cached --quiet; then
+              git commit -m "Render $BRANCH batch $start"
+              git push origin "HEAD:refs/heads/$BRANCH"
+            fi
+          done

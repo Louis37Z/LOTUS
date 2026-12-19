@@ -68,4 +68,8 @@ for n in range(args.start,args.start+args.limit):
         if args.shard is not None:
             programs = [p for p in programs if sum(map(ord,p['id']))%2==args.shard]
         if n<len(programs):
-            render(lang,programs[n])
+            try:
+                render(lang,programs[n])
+            except Exception as exc:
+                print(f"::error::{programs[n]['id']} {type(exc).__name__} {str(exc).splitlines()[0][:240]}")
+                raise

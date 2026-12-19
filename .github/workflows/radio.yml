@@ -2,7 +2,7 @@ name: Render broadcast library
 on:
   workflow_dispatch:
   push:
-    branches: [improve/broadcast-library]
+    branches: [main]
     paths: [data/qb_media.js, tools/render_radio.py, .github/workflows/radio.yml]
 permissions:
   contents: write
@@ -16,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lang: [ja]
-        shard: [0]
+        lang: [fr, de, it, es, ja]
+        shard: [0, 1]
     env:
       SUPERTONIC_MODEL_REVISION: 3cadd1ee6394adea1bd021217a0e650ede09a323
       BRANCH: radio-v1-${{ matrix.lang }}-${{ matrix.shard }}
@@ -42,13 +42,9 @@ jobs:
           else
             parent=$(git rev-parse HEAD)
           fi
-          mkdir -p /tmp/lotus-model/{onnx,voice_styles}
-          for file in onnx/{duration_predictor,text_encoder,vector_estimator,vocoder}.onnx onnx/{tts,unicode_indexer}.json voice_styles/{M1,M2,F1,F2}.json; do
-            curl -fsSL --retry 4 "https://huggingface.co/Supertone/supertonic-3/resolve/$SUPERTONIC_MODEL_REVISION/$file" -o "/tmp/lotus-model/$file"
-          done
           count=$(python -c "import json; print(len(json.loads(open('data/qb_media.js').read().split('=', 1)[1].strip().rstrip(';'))['${{ matrix.lang }}']['broadcasts']))")
-          for start in {30..34}; do
-            python tools/render_radio.py --lang ${{ matrix.lang }} --shard ${{ matrix.shard }} --start "$start" --limit 1 --out library --model-dir /tmp/lotus-model
+          for ((start=0; start<count; start+=5)); do
+            python tools/render_radio.py --lang ${{ matrix.lang }} --shard ${{ matrix.shard }} --start "$start" --limit 5 --out library
             git add library
             if ! git diff --cached --quiet "$parent" -- library; then
               parent=$(git commit-tree "$(git write-tree)" -p "$parent" -m "Render $BRANCH batch $start")

@@ -17,8 +17,8 @@ parser.add_argument('--shard',type=int,choices=[0,1])
 parser.add_argument('--start',type=int,default=0)
 args = parser.parse_args()
 data = json.loads(Path('data/qb_media.js').read_text().split('=',1)[1].strip().rstrip(';'))
-tts = TTS(model_dir=args.model_dir,auto_download=not args.model_dir,intra_op_num_threads=2)
-voices = {v:tts.get_voice_style(v) for v in ('M1','M2','F1','F2')}
+tts = None
+voices = {}
 
 
 def render(lang, item):
@@ -34,6 +34,10 @@ def render(lang, item):
             and (folder/f'{i}.mp3').is_file() and (folder/f'{i}.mp3').stat().st_size==record['size']
             for i,(record,seg) in enumerate(zip(old,item['segments']))):
             return
+    global tts, voices
+    if tts is None:
+        tts = TTS(model_dir=args.model_dir,auto_download=not args.model_dir,intra_op_num_threads=2)
+        voices = {v:tts.get_voice_style(v) for v in ('M1','M2','F1','F2')}
     speakers = {}
     segments = []
     for i,seg in enumerate(item['segments']):
@@ -44,7 +48,8 @@ def render(lang, item):
         voice = speakers[speaker]
         text = seg['text']
         np.random.seed(i+123)
-        wav,_ = tts.synthesize(text,voice_style=voices[voice],total_steps=5,speed=1.0,lang=lang,
+        spoken = text.replace('„','"').replace('舟楫（しゅうしゅう）','しゅうしゅう')
+        wav,_ = tts.synthesize(spoken,voice_style=voices[voice],total_steps=5,speed=1.0,lang=lang,
                                max_chunk_length=95 if lang=='ja' else 210)
         if not np.isfinite(wav).all() or np.max(np.abs(wav)) < .001:
             raise ValueError('Invalid waveform')
@@ -63,4 +68,8 @@ for n in range(args.start,args.start+args.limit):
         if args.shard is not None:
             programs = [p for p in programs if sum(map(ord,p['id']))%2==args.shard]
         if n<len(programs):
-            render(lang,programs[n])
+            try:
+                render(lang,programs[n])
+            except Exception as exc:
+                print(f"::error::{programs[n]['id']} {type(exc).__name__} {str(exc).splitlines()[0][:240]}")
+                raise

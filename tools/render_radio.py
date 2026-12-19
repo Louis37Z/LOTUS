@@ -44,7 +44,8 @@ def render(lang, item):
         voice = speakers[speaker]
         text = seg['text']
         np.random.seed(i+123)
-        wav,_ = tts.synthesize(text,voice_style=voices[voice],total_steps=5,speed=1.0,lang=lang,
+        spoken = text.replace('„','"').replace('舟楫（しゅうしゅう）','しゅうしゅう')
+        wav,_ = tts.synthesize(spoken,voice_style=voices[voice],total_steps=5,speed=1.0,lang=lang,
                                max_chunk_length=95 if lang=='ja' else 210)
         if not np.isfinite(wav).all() or np.max(np.abs(wav)) < .001:
             raise ValueError('Invalid waveform')

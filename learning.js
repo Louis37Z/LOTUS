@@ -41,7 +41,7 @@ function studyPath(units, lang) {
   return uniqueBy(units, u => {
     const lines = u.immersion_content?.script_segments?.map(s => s[lang]);
     const examples = u.vocabulary?.map(v => [v[({fr:'french',it:'italian',es:'spanish',de:'german',ja:'japanese'})[lang]], v['example_' + lang]]);
-    const answers = u.micro_lessons?.flatMap(l => l.exercises.map(q => q.correct_answer));
+    const answers = u.micro_lessons?.flatMap(l => (l.exercises || []).map(q => q.correct_answer));
     if (lines?.every(Boolean) && lines.length) return JSON.stringify(lines);
     if (!examples?.length || !answers?.length) return u.unit_id;
     return JSON.stringify([examples, answers, u.grammar_focus]);

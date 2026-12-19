@@ -96,3 +96,66 @@ test('different characters get contrasting delivery even with the same voice gen
   assert.notEqual(style.pace,other.pace);
   assert.notEqual(style.pause,other.pause);
 });
+
+load('study.js');
+
+test('continue the most recently started unit, including a lesson with zero score', () => {
+  const path = [1,2,3,4].map(unit_id => ({unit_id,micro_lessons:[{lesson_index:1},{lesson_index:2}]}));
+  const records = {
+    de_1:{completedCount:1},
+    de_3:{lessonScores:{1:1}, lastStudiedTs:1},
+    de_4:{lessonScores:{1:0}, lastStudiedTs:2}
+  };
+  const plan = ctx.studyPlan(path,'de_',records);
+  assert.equal(plan.count,1);
+  assert.equal(plan.next.unit_id,4);
+  assert.equal(plan.lesson.lesson_index,2);
+  assert.equal(ctx.studyPlan(path,'ja_',records).next.unit_id,1);
+  assert.equal(ctx.studyPlan(path.slice(0,1),'de_',records).next,undefined);
+});
+
+test('restore accepts older progress and rejects corrupted unfinished queues', () => {
+  const backup = {unitProgress:{}};
+  assert.ok(ctx.validBackup(backup));
+  const s = {kind:'queue',lang:'fr',phase:'quiz',queue:[{}],index:0,preVocab:[],builtTokens:[],dictationInput:''};
+  backup.unfinished = {fr:s};
+  assert.ok(ctx.validBackup(backup));
+  s.index = 1;
+  assert.ok(!ctx.validBackup(backup));
+  assert.ok(!ctx.validBackup({unitProgress:{},practiceLog:{fr:-1}}));
+  assert.ok(!ctx.validBackup({unitProgress:{},errorBank:{item:null}}));
+});
+
+test('dictation ignores punctuation but preserves meaningful spelling distinctions', () => {
+  assert.ok(ctx.matchesDictation("L’école !",["l'école"]));
+  assert.ok(ctx.matchesDictation("はい。",["はい"]));
+  assert.ok(!ctx.matchesDictation('si',['sí']));
+  assert.ok(!ctx.matchesDictation('は',['ば']));
+});
+
+test('five languages have two sound contrasts each', () => {
+  for (const lang of ['de','es','fr','it','ja']) {
+    assert.equal(ctx.soundLesson(lang).match(/data-sound=/g).length,4);
+  }
+});
+
+test('review cards prefer the oldest due words and exclude unstudied units', () => {
+  ctx.getStructuredMetaForLang = () => ({keyPrefix:'fr_'});
+  ctx.getAllDetailedUnits = () => [{unit_id:1,vocabulary:['one','two']},{unit_id:2,vocabulary:['three']}];
+  ctx.normalizeVocabItem = (id,lang,u) => ({id,unitId:u.unit_id,term:id,meaning:id});
+  ctx.state = {unitProgress:{fr_1:{lastStudiedTs:1}},flashcardRecords:{one:{nextReviewTs:2},two:{nextReviewTs:1}}};
+  const deck = ctx.reviewWords('fr');
+  assert.equal(deck.all.length,2);
+  assert.equal(deck.due.map(v=>v.id).join(), 'two,one');
+});
+
+test('daily review excludes unseen lessons within a started unit', () => {
+  const units = [1,2,3].map(unit_id => ({unit_id,micro_lessons:[{lesson_index:1},{lesson_index:2}]}));
+  assert.equal(ctx.reviewScope(units,'fr_',{})[0].micro_lessons.length,1);
+  const scope = ctx.reviewScope(units,'fr_',{fr_1:{completedCount:1},fr_2:{lessonScores:{2:0}}});
+  assert.equal(scope.length,2);
+  assert.equal(scope[0].micro_lessons.length,2);
+  assert.equal(scope[1].micro_lessons.length,1);
+  assert.equal(scope[1].micro_lessons[0].lesson_index,2);
+  assert.equal(units[1].micro_lessons.length,2);
+});

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 180" fill="none">
+ <defs>
+  <linearGradient id="petal" x2=".35" y2="1">
+   <stop stop-color="#fff9db"/><stop offset=".55" stop-color="#ffb8aa"/><stop offset="1" stop-color="#da7191"/>
+  </linearGradient>
+  <linearGradient id="leaf" x2=".3" y2="1">
+   <stop stop-color="#a2ebd9"/><stop offset="1" stop-color="#397890"/>
+  </linearGradient>
+  <g id="half">
+   <path d="M121 127Q80 112 78 51Q126 77 121 127" fill="url(#petal)"/>
+   <path d="M121 127Q68 126 52 79Q104 78 121 127" fill="url(#petal)"/>
+   <path d="M121 127Q74 142 37 109Q94 97 121 127" fill="url(#petal)"/>
+  </g>
+ </defs>
+ <circle cx="121" cy="86" r="76" fill="#fff" opacity=".055"/>
+ <circle cx="121" cy="86" r="60" stroke="#fff" opacity=".17"/>
+ <g fill="#fff1c8"><circle cx="44" cy="56" r="2"/><circle cx="155" cy="19" r="2.5"/><circle cx="173" cy="44" r="1.6"/><circle cx="64" cy="32" r="1"/></g>
+ <path d="M117 130C14 114 -10 149 109 146L90 137C165 155 230 136 197 127Q165 118 117 130" fill="url(#leaf)"/>
+ <use href="#half"/><use href="#half" transform="translate(242) scale(-1 1)"/>
+ <path d="M121 128Q75 95 121 35Q167 95 121 128" fill="url(#petal)"/>
+ <path d="M121 128Q79 119 73 84Q112 89 121 128M121 128Q163 119 169 84Q130 89 121 128" fill="url(#petal)"/>
+ <path d="M121 130Q96 105 121 77Q146 105 121 130" fill="url(#petal)"/>
+ <path d="M50 154h60m17 0h44m-84 8h55" stroke="#d5fff6" stroke-linecap="round" opacity=".54"/>
+</svg>

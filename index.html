@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="LOTUS" />
@@ -143,6 +143,13 @@
       transition: transform 0.1s ease, opacity 0.15s ease;
     }
     .btn-rate-again:active, .btn-rate-hard:active, .btn-rate-good:active { transform: scale(0.98); }
+    .journey { padding: 20px; border-radius: 22px; color: white; background: radial-gradient(ellipse at top right,#ffffff29,transparent 70%),linear-gradient(120deg,#112a40,color-mix(in srgb,var(--accent) 65%,#102635)); }
+    .journey progress { height: 5px; margin: 12px 0 16px; border-radius: 5px; overflow: hidden; background: #ffffff35; }
+    .journey progress::-webkit-progress-bar { background: transparent; }
+    .journey progress::-webkit-progress-value { background: #a7f3d0; }
+    .journey p { margin-top: 5px; color: #eef6ff; line-height: 1.65; }
+    .journey button { background: white; color: #143349; }
+    button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   </style>
 </head>
 <body>
@@ -208,6 +215,8 @@
     <div id="toast" class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-[70] px-4 py-2 rounded-full text-xs font-medium text-white bg-slate-900/90 shadow-lg"></div>
   </div>
 
+  <script src="./learning.js"></script>
+  <script src="./speech.js"></script>
   <script src="./data/fr_800.js"></script>
   <script src="./data/de_800.js"></script>
   <script src="./data/it_880.js"></script>
@@ -3952,7 +3961,8 @@
     }
 
     function assignDialogueCast(segments) {
-      const cast = {};
+      const cast = Object.create(null);
+      const identities = new Map();
       const usedAvatars = new Set();
       const malePool = ["1", "2", "3"];
       const femalePool = ["4", "5", "6"];
@@ -3970,7 +3980,12 @@
       let maleSlot = 0;
       let femaleSlot = 0;
       (segments || []).forEach(seg => {
-        const sp = seg.speaker || `Speaker ${speakerIdx + 1}`;
+        const sp = seg.speaker;
+        const identity = String(sp || "").normalize("NFC").trim().toLowerCase();
+        if (identities.has(identity)) {
+          cast[sp] = identities.get(identity);
+          return;
+        }
         if (!cast[sp]) {
           const gender = (seg.gender === "male" || seg.gender === "female") ? seg.gender : inferSpeakerGender(sp, speakerIdx);
           const slotIdx = gender === "male" ? maleSlot++ : femaleSlot++;
@@ -3986,6 +4001,7 @@
             avatarId,
             avatarSrc: DIALOGUE_AVATARS[avatarId]
           };
+          identities.set(identity, cast[sp]);
           speakerIdx += 1;
         }
       });
@@ -4257,7 +4273,14 @@
           buf = (buf + " " + p).trim();
         } else {
           if (buf) chunks.push(buf);
-          buf = p.slice(0, maxLen);
+          let rest = p;
+          while (rest.length > maxLen) {
+            const boundary = rest.lastIndexOf(" ", maxLen);
+            const end = boundary > maxLen / 2 ? boundary : maxLen;
+            chunks.push(rest.slice(0, end));
+            rest = rest.slice(end).trimStart();
+          }
+          buf = rest;
         }
       }
       if (buf) chunks.push(buf);
@@ -4334,6 +4357,7 @@
 
     function stopAllTTS() {
       speakSessionToken += 1;
+      studio.cancel();
       if (ttsDialogueTimer) { clearTimeout(ttsDialogueTimer); ttsDialogueTimer = null; }
       if (ttsNativeFireTimer) { clearTimeout(ttsNativeFireTimer); ttsNativeFireTimer = null; }
       ttsResumeFn = null;
@@ -4376,6 +4400,7 @@
     };
     const edgeAudioBlobCache = new Map();
     let lastEdgeErrorToastAt = 0;
+    let edgeRetryAt = 0;
 
     const DEFAULT_EDGE_TTS_URL = "https://hehuatts.louiszhuo37.workers.dev";
     function getEdgeTtsBaseUrl() {
@@ -4390,16 +4415,29 @@
     }
 
     function canUseEdgeTTS() {
-      const mode = state.voiceEngine || "edge";
-      return (mode === "edge" || mode === "smart") && Boolean(getEdgeTtsBaseUrl());
+      return ["edge","smart"].includes(state.voiceEngine) && Date.now() >= edgeRetryAt && Boolean(getEdgeTtsBaseUrl());
     }
 
     function getTargetPlaybackSpeed(langCode, gender, slow) {
       const userBase = Math.max(0.8, Math.min(1.35, Number(state.ttsSpeed) || 1.0));
       if (slow) return Number((0.78 * userBase).toFixed(2));
-      // Italian male voices (e.g. Diego/Giorgio) naturally speak slower; boost to authentic CILS/CELI listening speed
-      const langBoost = (langCode === "it" && gender === "male") ? 1.12 : 1.0;
-      return Number((userBase * langBoost).toFixed(2));
+      return userBase;
+    }
+
+    async function getSpeechClip(text, lang, gender, slot, slow) {
+      const index = introductions[lang]?.indexOf(text) ?? -1;
+      if (index >= 0 && slot === 0 && gender === (index % 2 ? "male" : "female")) {
+        return {url: `./audio/${lang}${index}.mp3`, speed:getTargetPlaybackSpeed(lang, gender, slow)};
+      }
+      if (state.voiceEngine === "studio") {
+        return {url: await studio.synthesize(text, lang, gender, slot, getTargetPlaybackSpeed(lang, gender, slow)), speed:1};
+      }
+      return {url: await fetchEdgeAudioUrl(text, getEdgeVoiceName(lang, gender, slot), slow, lang, gender), speed:1};
+    }
+
+    function usesSpeechClip(text, lang, gender, slot) {
+      const line = introductions[lang]?.indexOf(text) ?? -1;
+      return state.voiceEngine === "studio" || canUseEdgeTTS() || (line >= 0 && !slot && gender === (line % 2 ? "male" : "female"));
     }
 
     async function fetchEdgeAudioUrl(text, voice, slow, langCode, gender) {
@@ -4407,7 +4445,7 @@
       const targetMult = getTargetPlaybackSpeed(langCode, gender, slow);
       const pct = Math.round((targetMult - 1.0) * 100);
       const rate = (pct >= 0 ? "+" : "") + pct + "%";
-      const key = `${voice}|${rate}|${text}`;
+      const key = `${base}|${voice}|${rate}|${text}`;
       if (edgeAudioBlobCache.has(key)) return edgeAudioBlobCache.get(key);
       const endpoint = `${base}/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voice)}&rate=${encodeURIComponent(rate)}`;
       const ctrl = new AbortController();
@@ -4432,33 +4470,18 @@
       }
     }
 
-    function speakWithEdgeTTS(cleaned, langCode, slow, gender, onDone, slotIdx = 0, myToken = speakSessionToken, onFallback = null) {
-      const voiceName = getEdgeVoiceName(langCode, gender || "female", slotIdx);
-      const chunks = splitTTSChunks(cleaned, 360);
+    function speakWithClips(cleaned, langCode, slow, gender, onDone, slotIdx = 0, myToken = speakSessionToken, onFallback = null) {
+      const chunks = splitTTSChunks(cleaned, langCode === "ja" ? 110 : 280);
       const playChunk = async (idx) => {
         if (myToken !== speakSessionToken) return;
         if (idx >= chunks.length) { if (onDone) onDone(); return; }
         try {
-          let blobUrl;
-          let usedSameGenderRetry = false;
-          try {
-            blobUrl = await fetchEdgeAudioUrl(chunks[idx], voiceName, slow, langCode, gender);
-          } catch (primaryErr) {
-            const primaryVoice = getEdgeVoiceName(langCode, gender || "female", 0);
-            if (primaryVoice && primaryVoice !== voiceName) {
-              usedSameGenderRetry = true;
-              blobUrl = await fetchEdgeAudioUrl(chunks[idx], primaryVoice, slow, langCode, gender);
-            } else {
-              throw primaryErr;
-            }
-          }
+          const clip = await getSpeechClip(chunks[idx], langCode, gender, slotIdx, slow);
           if (myToken !== speakSessionToken) return;
-          const audio = new Audio(blobUrl);
+          const audio = new Audio(clip.url);
           audio.preload = "auto";
-          // Ensure crisp speed even if a custom Worker ignores the &rate= query parameter
-          let fallbackRate = (langCode === "it" && gender === "male" && !slow) ? 1.06 : 1.0;
-          if (usedSameGenderRetry && slotIdx % 2 === 1 && !slow) fallbackRate = Number((fallbackRate * 1.05).toFixed(2));
-          try { audio.preservesPitch = true; audio.playbackRate = fallbackRate; } catch (_) {}
+          audio.preservesPitch = true;
+          audio.playbackRate = clip.speed;
           activeAudio = audio;
           let doneCalled = false;
           const finish = () => {
@@ -4467,25 +4490,21 @@
             playChunk(idx + 1);
           };
           audio.onended = finish;
-          audio.onerror = () => {
-            if (myToken !== speakSessionToken) return;
+          const fail = () => {
+            if (doneCalled || myToken !== speakSessionToken) return;
+            doneCalled = true;
             activeAudio = null;
             if (onFallback) onFallback(); else if (onDone) onDone();
           };
-          if (ttsPaused) {
-            ttsResumeFn = () => { if (myToken === speakSessionToken) audio.play().catch(() => {}); };
-            return;
-          }
-          const p = audio.play();
-          if (p && typeof p.catch === "function") {
-            p.catch(() => {
-              if (myToken !== speakSessionToken) return;
-              activeAudio = null;
-              if (onFallback) onFallback(); else if (onDone) onDone();
-            });
-          }
+          audio.onerror = fail;
+          const play = () => {
+            if (myToken === speakSessionToken) audio.play().catch(fail);
+          };
+          if (ttsPaused) ttsResumeFn = play;
+          else play();
         } catch (err) {
           if (myToken !== speakSessionToken) return;
+          if (state.voiceEngine !== "studio") edgeRetryAt = Date.now() + 60000;
           if (Date.now() - lastEdgeErrorToastAt > 8000) {
             lastEdgeErrorToastAt = Date.now();
             showToast(`语音接口异常（${err && err.message ? err.message : "网络/跨域"}），已自动切换备用语音`);
@@ -4499,7 +4518,7 @@
     function shouldUseOnlineRealVoices(langCode, gender) {
       const mode = state.voiceEngine || "smart";
       if (mode === "online_formant") return true;
-      if (mode === "native") return false;
+      if (mode === "native" || mode === "studio" || resolveGenderVoicePair(langCode).all.length >= 2) return false;
       // Smart mode: whenever male/female distinction is needed and the device lacks 2 genuinely distinct NATURAL voices,
       // route directly to Online Real Studio Male/Female Human Voices (Mathieu/Lea, Hans/Vicki, Giorgio/Bianca, etc.)
       if (gender === "male" || gender === "female") {
@@ -4631,7 +4650,9 @@
       const meta = VOICE_LANG_META[langCode] || LANG_META[langCode];
       const bcp47 = meta ? meta.bcp47 : "fr-FR";
       const pair = resolveGenderVoicePair(langCode);
-      const nativeVoice = gender === "male" ? pair.male : (gender === "female" ? pair.female : pair.all[0]);
+      const primary = gender === "male" ? pair.male : (gender === "female" ? pair.female : pair.all[0]);
+      const spare = pair.all.filter(v => v !== pair.male && v !== pair.female);
+      const nativeVoice = slotIdx ? spare[(slotIdx - 1) * 2 + Number(gender === "male")] || spare[0] || primary : primary;
       if (!("speechSynthesis" in window) || !nativeVoice) return false;
       try {
         const fire = () => {
@@ -4639,17 +4660,9 @@
           const utter = new SpeechSynthesisUtterance(cleaned);
           utter.lang = nativeVoice.lang || bcp47;
           utter.voice = nativeVoice;
-          const slotDelta = slotIdx > 0 ? (slotIdx % 2 === 1 ? 0.08 : -0.05) : 0;
-          if (gender === "male") {
-            utter.pitch = Math.max(0.45, Math.min(1.05, (pair.distinct ? 0.90 : 0.55) - slotDelta));
-            utter.rate = slow ? (pair.distinct ? 0.72 : 0.68) : (pair.distinct ? 0.94 : 0.88);
-          } else if (gender === "female") {
-            utter.pitch = Math.max(1.00, Math.min(1.55, (pair.distinct ? 1.08 : 1.38) + slotDelta));
-            utter.rate = slow ? (pair.distinct ? 0.74 : 0.76) : (pair.distinct ? 0.99 : 1.03);
-          } else {
-            utter.pitch = 1.0;
-            utter.rate = slow ? 0.72 : 0.95;
-          }
+          const shared = pair.male === pair.female;
+          utter.pitch = (shared ? (gender === "male" ? 0.91 : 1.08) : 1) + (slotIdx && nativeVoice === primary ? 0.06 : 0);
+          utter.rate = getTargetPlaybackSpeed(langCode, gender, slow);
           utter.volume = 1.0;
           if (onDone) {
             utter.onend = () => { if (myToken === speakSessionToken) onDone(); };
@@ -4692,14 +4705,14 @@
         }
         speakWithOnlineRealVoice(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken, false);
       };
-      if (canUseEdgeTTS()) {
-        speakWithEdgeTTS(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken, fallbackSingle);
+      if (usesSpeechClip(cleaned, langCode, gender, slotIdx)) {
+        speakWithClips(cleaned, langCode, slow, gender, finishSingle, slotIdx, myToken, fallbackSingle);
         return;
       }
       fallbackSingle();
     }
 
-    // Play a multi-speaker dialogue sequentially with 0.5s (500ms) pause between speakers & strict male/female voice distinction
+    // Keep turn changes shorter than the pauses used for shadowing.
     function playDialogueSequence(segments, langCode, cast, slow = false, onActiveIndex = null) {
       stopAllTTS();
       const seqToken = speakSessionToken;
@@ -4715,7 +4728,7 @@
         }
         if (onActiveIndex) onActiveIndex(idx);
         const seg = segments[idx];
-        const txt = seg.fr || seg.it || seg.de || seg.es || seg.ja || "";
+        const txt = seg[langCode] || seg.text || "";
         const profile = cast[seg.speaker] || { gender: seg.gender || inferSpeakerGender(seg.speaker, idx), slotIdx: 0 };
         const cleaned = cleanTextForTTS(txt, langCode);
         const proceed = () => {
@@ -4730,7 +4743,7 @@
                   ttsResumeFn = null;
                   nextStep();
                 }
-              }, 500);
+              }, slow ? 600 : (segments[idx + 1].speaker === seg.speaker ? 100 : 240));
             }
           } else {
             markTTSFinished(seqToken);
@@ -4749,8 +4762,8 @@
           }
           speakWithOnlineRealVoice(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken, false);
         };
-        if (canUseEdgeTTS()) {
-          speakWithEdgeTTS(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken, fallbackSeq);
+        if (usesSpeechClip(cleaned, langCode, profile.gender, slotIdx)) {
+          speakWithClips(cleaned, langCode, slow, profile.gender, proceed, slotIdx, seqToken, fallbackSeq);
           return;
         }
         fallbackSeq();
@@ -4864,9 +4877,12 @@
         .flatMap(u => u.vocabulary.map(v => ({ ...v, unitNum: u.orderIndex, cefrLevel: u.cefrLevel || "A1", unitLabel: `单元 ${u.orderIndex}` })));
     }
 
-    function getAllExercisesPool(lang = "fr") {
+    function getAllExercisesPool(lang = "fr", before = null) {
       const list = [];
-      getAllDetailedUnits(lang).forEach(u => {
+      const prefix = getStructuredMetaForLang(lang)?.keyPrefix;
+      const units = studyPath(getAllDetailedUnits(lang), lang);
+      const eligible = units.filter(u => before ? u.unit_id < before : state.unitProgress[prefix + u.unit_id]?.completedCount);
+      (eligible.length ? eligible : units.slice(0,1)).forEach(u => {
         (u.micro_lessons || []).forEach(l => {
           (l.exercises || []).forEach(ex => list.push({ ...ex, _unitId: u.unit_id, _cefr: u.cefr_level, _lang: lang }));
         });
@@ -4874,7 +4890,7 @@
           u.immersion_content.comprehension_questions.forEach(q => list.push({ ...q, _unitId: u.unit_id, _cefr: u.cefr_level, _lang: lang }));
         }
       });
-      return list;
+      return mix(uniqueBy(list, exerciseKey));
     }
 
     function isVocabDue(vocabId) {
@@ -5097,10 +5113,10 @@
         const otherForms = v.tenses.flatMap(t => t.rows.map(r => r[1])).filter(f => f !== correctForm);
         const dSet = new Set([correctForm]);
         const dists = [];
-        for (const cand of [...sameTenseForms, ...otherForms].sort(() => Math.random() - 0.5)) {
+        for (const cand of mix([...sameTenseForms, ...otherForms])) {
           if (!dSet.has(cand)) { dSet.add(cand); dists.push(cand); if (dists.length === 3) break; }
         }
-        const opts = [correctForm, ...dists].sort(() => Math.random() - 0.5);
+        const opts = mix([correctForm, ...dists]);
         exs.push({
           exercise_id: `conj_${lang}_${v.verb}_${tIdx}_${rIdx}_${i}`,
           type: "fill_blank",
@@ -5133,9 +5149,15 @@
       if (!metaPack) { renderStandardLanguagePath(); return; }
       const pageSize = 12;
 
+      const path = studyPath(getAllDetailedUnits(lang), lang);
+      const ids = new Set(path.map(u => u.unit_id));
+      const done = u => state.unitProgress[metaPack.keyPrefix + u.unit_id]?.completedCount > 0;
+      const next = path.find(u => !done(u));
+      const count = path.filter(done).length;
       const stagesHtml = metaPack.stages.map(stage => {
         const isOpen = state.expandedStageId === stage.id;
-        const stageUnits = metaPack.syllabus.filter(x => x.u >= stage.start_unit && x.u <= stage.end_unit);
+        const stageUnits = metaPack.syllabus.filter(x => ids.has(x.u) && x.u >= stage.start_unit && x.u <= stage.end_unit);
+        if (!stageUnits.length) return "";
         const doneInStage = stageUnits.filter(x => state.unitProgress[`${metaPack.keyPrefix}${x.u}`]?.completedCount > 0).length;
         const readyInStage = stageUnits.filter(x => Boolean(getDetailedUnit(lang, x.u)) || x.b === 1).length;
 
@@ -5285,6 +5307,13 @@
 
       main.innerHTML = `
         <div class="space-y-3">
+          ${path.length ? `<section class="journey">
+            <div class="flex justify-between text-xs font-semibold"><span>${next ? count ? "继续学习" : "从这里开始" : "已完成主线"}</span><span>${count} / ${path.length}</span></div>
+            <progress class="w-full" max="${path.length}" value="${count}"></progress>
+            ${next ? `<h2 class="text-xl font-bold">${escapeHtml(cleanUnitTitle(next.title))}</h2>
+              <p class="text-sm">${escapeHtml(next.grammar_focus || "先听对话，再复述关键信息")}</p>
+              <button id="continue-path" class="mt-3 rounded-xl px-5 py-2.5 text-sm font-bold">进入第 ${next.unit_id} 单元 →</button>` : ""}
+          </section>` : ""}
           <div class="flex items-center gap-2">
             <button type="button" id="btn-daily-warmup" class="flex-1 py-2.5 rounded-xl text-xs font-semibold accent-bg">每日热身</button>
             <button type="button" id="btn-conj-trainer" class="flex-1 py-2.5 rounded-xl text-xs font-semibold accent-soft">动词变位</button>
@@ -5295,6 +5324,7 @@
         </div>
       `;
 
+      main.querySelector("#continue-path")?.addEventListener("click", () => openStructuredStartSheet(lang, next.unit_id));
       document.getElementById("btn-daily-warmup").addEventListener("click", () => { SoundFX.tap(); startDailyWarmup(lang); });
       const conjTr = document.getElementById("btn-conj-trainer");
       if (conjTr) conjTr.addEventListener("click", () => { SoundFX.tap(); openConjugationTrainerSheet(lang); });
@@ -5311,8 +5341,8 @@
           state.frPageByStage[st.id] = Math.floor((uid - st.start_unit) / pageSize);
         }
         renderStructuredStagePath(lang);
-        if (uid % 20 === 0) startConsolidationSession(lang, uid);
-        else if (getDetailedUnit(lang, uid)) openStructuredPreviewSheet(lang, uid);
+        if (getDetailedUnit(lang, uid)) openStructuredPreviewSheet(lang, uid);
+        else if (uid % 20 === 0) startConsolidationSession(lang, uid);
         else openFrBlueprintSheet(uid);
       });
 
@@ -6258,21 +6288,21 @@
           showToast(`${getExamLabel(lvl, bLang)} 当前筛选的新题已全部做完，可进入题库复习模块！`);
           return;
         }
-        pool = undone.slice(0, goal);
+        pool = uniqueBy(mix(undone), exerciseKey).slice(0, goal);
       } else if (mode === "review_due") {
-        pool = all.filter(q => {
+        pool = mix(all).filter(q => {
           const r = state.qbankRecords[q.id];
           return r && r.attempts > 0 && (!r.nextReviewAt || r.nextReviewAt <= now);
         }).sort((a, b) => (state.qbankRecords[a.id].nextReviewAt || 0) - (state.qbankRecords[b.id].nextReviewAt || 0)).slice(0, goal);
         if (!pool.length) { showToast("当前没有到期的待复习题目"); return; }
       } else if (mode === "review_wrong") {
-        pool = all.filter(q => {
+        pool = mix(all).filter(q => {
           const r = state.qbankRecords[q.id];
           return r && (r.wrong || 0) > 0;
         }).sort((a, b) => (state.qbankRecords[b.id].wrong || 0) - (state.qbankRecords[a.id].wrong || 0)).slice(0, goal);
         if (!pool.length) { showToast("当前等级暂无错题记录"); return; }
       } else {
-        pool = all.filter(q => state.qbankRecords[q.id] && state.qbankRecords[q.id].attempts > 0).slice(0, goal);
+        pool = mix(all).filter(q => state.qbankRecords[q.id] && state.qbankRecords[q.id].attempts > 0).slice(0, goal);
         if (!pool.length) { showToast("请先做题后再进入复习模块"); return; }
       }
 
@@ -6281,7 +6311,7 @@
         lang: bLang,
         mode,
         level: lvl,
-        items: pool,
+        items: pool.map(prepareQuestion),
         idx: 0,
         correct: 0,
         checked: false,
@@ -6705,17 +6735,13 @@
       if (allLvl.length < 10 && vb.by_level) {
         allLvl = getLevelsForLang(lang).flatMap(lv => vb.by_level[lv] || []);
       }
-      const shuffled = [...items].sort(() => Math.random() - 0.5);
+      const shuffled = mix([...items]);
       return shuffled.map((w, i) => {
         const type = i % 2 === 0 ? "mcq" : "fill";
         let options = null;
         if (type === "mcq") {
-          const distractors = allLvl
-            .filter(x => x.id !== w.id && x.m && x.m !== w.m)
-            .sort(() => Math.random() - 0.5)
-            .slice(0, 3)
-            .map(x => x.m);
-          options = [w.m, ...distractors].sort(() => Math.random() - 0.5);
+          const distractors = mix(new Set(allLvl.map(x => x.m).filter(m => m && m !== w.m))).slice(0, 3);
+          options = mix([w.m, ...distractors]);
         }
         return { word: w, type, options };
       });
@@ -6769,7 +6795,7 @@
         combined = combined.concat(arr);
       });
       if (!combined.length) { showToast("词库正在加载，请稍候"); return; }
-      const shuffled = [...combined].sort(() => Math.random() - 0.5);
+      const shuffled = mix([...combined]);
       const pool = shuffled.slice(0, Math.min(count, shuffled.length));
       state.session = {
         kind: "vbank",
@@ -6822,7 +6848,7 @@
       } else {
         const learned = all.filter(w => state.vbankRecords[w.id] && state.vbankRecords[w.id].seen > 0);
         if (learned.length < 4) { showToast("至少学满 4 个词才能开启四选一释义速测"); return; }
-        pool = [...learned].sort(() => Math.random() - 0.5).slice(0, goal);
+        pool = mix([...learned]).slice(0, goal);
       }
 
       state.session = {
@@ -7037,8 +7063,8 @@
       if (s.mode === "review_quiz") {
         if (!s.quizOptions) {
           const allLvl = (getVBankData(bLang).by_level && getVBankData(bLang).by_level[s.level]) || [];
-          const distractors = allLvl.filter(x => x.id !== w.id && x.m !== w.m).sort(() => Math.random() - 0.5).slice(0, 3).map(x => x.m);
-          s.quizOptions = [w.m, ...distractors].sort(() => Math.random() - 0.5);
+          const distractors = mix(new Set(allLvl.map(x => x.m).filter(m => m && m !== w.m))).slice(0, 3);
+          s.quizOptions = mix([w.m, ...distractors]);
         }
         container.innerHTML = `
           <div class="px-4 pt-3 pb-2.5 flex items-center gap-3 shrink-0" style="border-bottom:1px solid var(--border);">
@@ -7433,13 +7459,19 @@
       const ev = EDGE_TTS_VOICES[lang] || EDGE_TTS_VOICES.fr;
       const edgeUrl = getEdgeTtsBaseUrl();
       const engineBadge = canUseEdgeTTS()
-        ? "Edge-TTS 4 声线"
+        ? "云端语音"
+        : curEngine === "studio" ? "Supertonic 3"
         : (curEngine === "online_formant"
           ? `在线备用 ♂${ov.male[0]}/♀${ov.female[0]}`
           : (curEngine === "native" ? "仅本机" : "自动回退"));
       openSheet("语音设置", `
         <div class="space-y-3 text-xs">
           <div class="card p-3 space-y-2.5">
+            <button type="button" data-vg-engine="studio" class="w-full rounded-xl p-3 text-left ${curEngine === "studio" ? "accent-bg" : "accent-soft"}">
+              <strong>Supertonic 3 · 五语共用一个模型</strong><br>
+              ${curEngine === "studio" ? "已选用 · 点击试听加载" : "启用本地合成"} · 首次约 290 MB，建议使用 Wi-Fi
+            </button>
+            <p>语音由 AI 合成。模型在设备上运行，下载后由浏览器缓存。合成失败时自动尝试备用语音。<a class="underline" href="./vendor/MODEL-LICENSE.txt" target="_blank" rel="noopener">模型许可</a></p>
             <div class="grid grid-cols-3 gap-1.5">
               <button type="button" data-vg-engine="edge" class="py-2 px-1 rounded-lg text-[11px] font-bold transition ${(curEngine === "edge" || curEngine === "smart") ? "btn-primary" : "btn-secondary"}">Edge-TTS</button>
               <button type="button" data-vg-engine="online_formant" class="py-2 px-1 rounded-lg text-[11px] font-bold transition ${curEngine === "online_formant" ? "btn-primary" : "btn-secondary"}">在线备用</button>
@@ -7453,7 +7485,7 @@
                   <button type="button" id="vg-edge-save" class="px-3 py-2 rounded-lg text-xs font-semibold accent-bg shrink-0">保存</button>
                 </div>
                 <div class="text-[11px]" style="color:var(--muted)">
-                  ${edgeUrl ? `已连接 · ${meta.name}：♂ ${ev.male.map(x => x.split("-")[2].replace("Neural","")).join("/")} · ♀ ${ev.female.map(x => x.split("-")[2].replace("Neural","")).join("/")}` : "未填写地址时将自动回退至在线/本机语音"}
+                  ${edgeUrl ? `已配置 · ${meta.name}：♂ ${ev.male.map(x => x.split("-")[2].replace("Neural","")).join("/")} · ♀ ${ev.female.map(x => x.split("-")[2].replace("Neural","")).join("/")}` : "未填写地址时将自动回退至在线/本机语音"}
                 </div>
               </div>
             ` : ""}
@@ -7479,7 +7511,7 @@
                   <select id="vg-female-sel" class="w-full px-3 py-2 rounded-lg card-sub text-xs" style="border:1px solid var(--border); color:var(--text);">${opts(pair.female)}</select>
                 </div>
               </div>
-            ` : `<div style="color:var(--muted)">当前浏览器未检测到本地${meta.name}语音，已自动启用在线真人独立男女声（${ov.male[0]} ♂ / ${ov.female.join("·")} ♀）。</div>`}
+            ` : `<div style="color:var(--muted)">当前浏览器未检测到本地${meta.name}语音，可选择多声线合成（${ov.male[0]} ♂ / ${ov.female.join("·")} ♀）。</div>`}
             <div class="flex items-center justify-between gap-2 pt-1">
               <span class="text-[11px] font-medium" style="color:var(--muted)">常规语速</span>
               <div class="flex items-center gap-1">
@@ -7504,9 +7536,11 @@
 
       document.querySelectorAll("[data-vg-engine]").forEach(btn => btn.addEventListener("click", () => {
         SoundFX.tap();
+        stopAllTTS();
+        edgeRetryAt = 0;
         state.voiceEngine = btn.dataset.vgEngine;
         saveState();
-        renderSettings();
+        renderAll();
         openVoiceGenderSheet(lang);
       }));
       const edgeSaveBtn = document.getElementById("vg-edge-save");
@@ -7514,6 +7548,7 @@
         SoundFX.tap();
         const inp = document.getElementById("vg-edge-url");
         state.edgeTtsUrl = (inp ? inp.value : "").trim().replace(/\/+$/, "").replace(/\/tts$/i, "");
+        edgeRetryAt = 0;
         state.voiceEngine = "edge";
         saveState();
         showToast(state.edgeTtsUrl ? "已保存 Edge-TTS 地址" : "已清空地址，将使用自动回退");
@@ -7529,13 +7564,13 @@
         if (!state.voicePrefs[lang]) state.voicePrefs[lang] = {};
         state.voicePrefs[lang].male = mSel.value;
         saveState();
-        renderSettings();
+        renderAll();
       });
       if (fSel) fSel.addEventListener("change", () => {
         if (!state.voicePrefs[lang]) state.voicePrefs[lang] = {};
         state.voicePrefs[lang].female = fSel.value;
         saveState();
-        renderSettings();
+        renderAll();
       });
       document.getElementById("vg-test-male").addEventListener("click", () => speakText(meta.sampleM, lang, false, "male", null, 0));
       document.getElementById("vg-test-female").addEventListener("click", () => speakText(meta.sampleF, lang, false, "female", null, 0));
@@ -7962,7 +7997,7 @@
       }
     });
 
-    function scaffoldUnitExercises(rawExercises, unitVocabs, lang, cefr) {
+    function scaffoldUnitExercises(rawExercises, unitVocabs, lang, cefr, step = 0) {
       const result = [];
       const seenZhSentence = new Set();
       const seenReorderSentence = new Set();
@@ -8013,7 +8048,7 @@
           if (zh && !seenZhSentence.has(ansLow)) {
             seenZhSentence.add(ansLow);
             const dCands = [...zhDistractorPool, ...fallbackZhPool].filter(z => z && z !== zh);
-            const distractors = [...new Set(dCands)].sort(() => Math.random() - 0.5).slice(0, 3);
+            const distractors = mix([...new Set(dCands)]).slice(0, 3);
             result.push({
               exercise_id: `${ex.exercise_id || "scaf"}_tozh_${i}`,
               type: "translate_to_zh",
@@ -8022,7 +8057,7 @@
               prompt: ans,
               _clickablePrompt: true,
               audio_text: ans,
-              options: [zh, ...distractors].sort(() => Math.random() - 0.5),
+              options: mix([zh, ...distractors]),
               correct_answer: zh,
               explanation: `句意：${ans} = 「${zh}」。可点击句子中的每个词查看成分解释。`,
               _cefr: ex._cefr || cefr,
@@ -8031,7 +8066,7 @@
           }
           if (!seenReorderSentence.has(ansLow) && tokens.length >= 2) {
             seenReorderSentence.add(ansLow);
-            const shuffledTokens = [...tokens].sort(() => Math.random() - 0.5);
+            const shuffledTokens = mix([...tokens]);
             if (shuffledTokens.join(" ") === tokens.join(" ") && shuffledTokens.length > 1) {
               [shuffledTokens[0], shuffledTokens[1]] = [shuffledTokens[1], shuffledTokens[0]];
             }
@@ -8076,7 +8111,7 @@
         const pickDistractors = (correct, primary, secondary) => {
           const seen = new Set([normalizeText(correct)]);
           const out = [];
-          for (const cand of [...primary, ...secondary].sort(() => Math.random() - 0.5)) {
+          for (const cand of [...mix(primary), ...mix(secondary)]) {
             const k = normalizeText(cand);
             if (cand && k && !seen.has(k)) {
               seen.add(k);
@@ -8092,17 +8127,19 @@
           if (!v.term || !v.meaning) return;
           const tNorm = normalizeText(v.term);
           const mNorm = normalizeText(v.meaning);
+          const gap = contextGap(v, unitVocabs, lang, cefr);
+          if (gap) reinforceList.push(gap);
           // 1) Meaning recognition (vocab_match)
           if (!coveredMatch.has(mNorm) && !coveredMatch.has(tNorm)) {
             const dists = pickDistractors(v.meaning, unitMeaningPool, extraMeanings);
             if (dists.length >= 2) {
               reinforceList.push({
-                exercise_id: `reinf_vm_${vi}_${tNorm.slice(0, 12)}`,
+                exercise_id: `reinf_vm_${lang}_${v.unitId}_${vi}_${tNorm.slice(0, 12)}`,
                 type: "vocab_match",
                 error_category: "vocabulary",
                 prompt: `选择「${v.term}」的中文释义`,
                 audio_text: v.term,
-                options: [v.meaning, ...dists].sort(() => Math.random() - 0.5),
+                options: mix([v.meaning, ...dists]),
                 correct_answer: v.meaning,
                 explanation: `${v.term}：${v.meaning}${v.exampleSentence ? `（例：${v.exampleSentence}）` : ""}`,
                 _cefr: cefr,
@@ -8116,12 +8153,12 @@
             const dists = pickDistractors(v.term, unitTermPool, extraTerms);
             if (dists.length >= 2) {
               reinforceList.push({
-                exercise_id: `reinf_ls_${vi}_${tNorm.slice(0, 12)}`,
+                exercise_id: `reinf_ls_${lang}_${v.unitId}_${vi}_${tNorm.slice(0, 12)}`,
                 type: "listen_select",
                 error_category: "listening",
                 prompt: `听音选出对应单词（${v.meaning}）`,
                 audio_text: v.term,
-                options: [v.term, ...dists].sort(() => Math.random() - 0.5),
+                options: mix([v.term, ...dists]),
                 correct_answer: v.term,
                 explanation: `音频为「${v.term}」（${v.meaning}）。`,
                 _cefr: cefr,
@@ -8134,29 +8171,30 @@
           if (v.exampleSentence && v.exampleTranslation) {
             const sNorm = normalizeText(v.exampleSentence);
             const sTokens = v.exampleSentence.trim().split(/\s+/).filter(Boolean);
-            if (sTokens.length >= 3 && sTokens.length <= 10 && !coveredSent.has(sNorm)) {
+            if ((lang === "ja" || (sTokens.length >= 3 && sTokens.length <= 10)) && !coveredSent.has(sNorm)) {
               const zhDists = pickDistractors(v.exampleTranslation, zhDistractorPool, fallbackZhPool);
               if (zhDists.length >= 2) {
                 reinforceList.push({
-                  exercise_id: `reinf_tz_${vi}_${tNorm.slice(0, 12)}`,
+                  exercise_id: `reinf_tz_${lang}_${v.unitId}_${vi}_${tNorm.slice(0, 12)}`,
                   type: "translate_to_zh",
                   error_category: "comprehension",
                   prompt: v.exampleSentence,
                   _clickablePrompt: true,
                   audio_text: v.exampleSentence,
-                  options: [v.exampleTranslation, ...zhDists].sort(() => Math.random() - 0.5),
+                  options: mix([v.exampleTranslation, ...zhDists]),
                   correct_answer: v.exampleTranslation,
                   explanation: `${v.exampleSentence} = ${v.exampleTranslation}`,
                   _cefr: cefr,
                   _lang: lang
                 });
               }
-              const shuffled = [...sTokens].sort(() => Math.random() - 0.5);
+              if (lang === "ja") return;
+              const shuffled = mix(sTokens);
               if (shuffled.join(" ") === sTokens.join(" ") && shuffled.length > 1) {
                 [shuffled[0], shuffled[1]] = [shuffled[1], shuffled[0]];
               }
               reinforceList.push({
-                exercise_id: `reinf_ro_${vi}_${tNorm.slice(0, 12)}`,
+                exercise_id: `reinf_ro_${lang}_${v.unitId}_${vi}_${tNorm.slice(0, 12)}`,
                 type: "sentence_reorder",
                 error_category: "syntax",
                 prompt: `排词成句：「${v.exampleTranslation}」`,
@@ -8183,13 +8221,9 @@
           reinforceList.push(...cjQs);
         });
 
-        if (reinforceList.length > 0) {
-          const capped = reinforceList.slice(0, 14);
-          return [...result, ...capped];
-        }
+        return lessonPractice(result, reinforceList, step, cefr);
       }
-
-      return result;
+      return uniqueBy(result, exerciseKey);
     }
 
     function openStructuredStartSheet(lang, uid) {
@@ -8203,22 +8237,48 @@
       }
       const lessons = u.micro_lessons || [];
       const unitVocabs = (u.vocabulary || []).map(v => normalizeVocabItem(v, lang, u));
+      const examples = uniqueBy(unitVocabs.filter(v => v.exampleSentence && v.exampleTranslation), v => v.exampleSentence);
       const html = `
         <div class="space-y-2">
+          <div class="card-sub p-4 rounded-xl text-sm leading-relaxed">
+            <strong>本课目标</strong> · ${escapeHtml(u.grammar_focus || u.title)}
+            ${u.unit_id === 1 && introductions[lang] ? `<button id="meet" class="block mt-2 accent-text font-bold">▶ 初次见面 · AI 双人对话</button>
+              ${firstConversation(lang).map(line => `<div class="mt-1">${line.speaker} · ${line[lang]}<br><small>${line.zh}</small></div>`).join("")}` : ""}
+          </div>
+          ${state.voiceEngine !== "studio" ? `<button id="studio-setup" class="text-xs accent-text py-2">语音设置 · 五语共用 Supertonic 3</button>` : ""}
           ${lessons.map(l => `
             <button type="button" data-launch-ml="${l.lesson_index}" class="card w-full p-3.5 text-left flex items-center justify-between gap-3">
               <div class="space-y-0.5 min-w-0">
-                <div class="text-xs font-bold accent-text">课时 ${l.lesson_index} · ${(l.exercises || []).length} 题</div>
+                <div class="text-xs font-bold accent-text">课时 ${l.lesson_index} · ${state.unitProgress[progKey]?.lessonScores?.[l.lesson_index] != null ? "已完成 ✓" : "基础练习 + 随机巩固"}</div>
                 <div class="text-sm font-semibold">${escapeHtml(l.title)}</div>
+                <div class="text-xs" style="color:var(--muted)">${["听示范，跟读并辨认词义","听出关键词，理解整句","遮住原文，用自己的话回应"][l.lesson_index - 1] || ""}</div>
               </div>
               <span class="px-3 py-1.5 rounded-lg text-xs font-semibold accent-soft shrink-0">开始</span>
             </button>
           `).join("")}
+          ${examples.length ? `<details class="card p-3 text-sm">
+            <summary class="font-semibold">开口练习 · ${examples.length} 个例句</summary>
+            <p class="mt-2 text-xs" style="color:var(--muted)">看中文先试着说，再点开核对。跟读后替换一个词，说说自己的情况。</p>
+            ${examples.map((v,i) => `<details class="mt-3 card-sub p-3">
+              <summary>${escapeHtml(v.exampleTranslation)}</summary>
+              <button class="mt-2 text-left accent-text" data-example="${i}">▶ ${escapeHtml(v.exampleSentence)}</button>
+            </details>`).join("")}
+          </details>` : ""}
         </div>
       `;
       const footer = `<button type="button" id="launch-all-ml" class="w-full py-3 rounded-xl text-sm font-semibold accent-bg">全部课时 + 知识点巩固</button>`;
       const body = openSheet(`Unit ${String(u.unit_id).padStart(3, "0")} · ${cleanUnitTitle(u.title)}`, html, footer);
 
+      body.querySelectorAll("[data-example]").forEach(btn => btn.onclick = () =>
+        speakText(examples[Number(btn.dataset.example)].exampleSentence, lang));
+      body.querySelector("#studio-setup")?.addEventListener("click", () => {
+        closeSheet();
+        openVoiceGenderSheet(lang);
+      });
+      body.querySelector("#meet")?.addEventListener("click", () => {
+        const lines = firstConversation(lang);
+        playDialogueSequence(lines, lang, assignDialogueCast(lines));
+      });
       body.querySelectorAll("[data-launch-ml]").forEach(btn => {
         btn.addEventListener("click", () => {
           SoundFX.tap();
@@ -8232,8 +8292,10 @@
             lang,
             cefr: u.cefr_level,
             progressKey: progKey,
-            preVocab: unitVocabs,
-            exercises: scaffoldUnitExercises((l.exercises || []).map(ex => ({ ...ex, _cefr: u.cefr_level, _lang: lang })), unitVocabs, lang, u.cefr_level)
+            lesson: { index: l.lesson_index, count: lessons.length },
+            unitId: uid,
+            preVocab: l.lesson_index === 1 ? unitVocabs : [],
+            exercises: scaffoldUnitExercises((l.exercises || []).map(ex => ({ ...ex, _cefr: u.cefr_level, _lang: lang })), unitVocabs, lang, u.cefr_level, l.lesson_index)
           });
         });
       });
@@ -8250,6 +8312,7 @@
           cefr: u.cefr_level,
           progressKey: progKey,
           preVocab: unitVocabs,
+          unitId: uid,
           exercises: combined
         });
       });
@@ -8546,7 +8609,7 @@
     function startDailyWarmup(lang = "fr") {
       const pool = getAllExercisesPool(lang);
       const dueErrors = Object.values(state.errorBank).filter(e => !e.resolved && e.lang === lang).map(e => ({ ...e.exercise, _cefr: e.cefr, _lang: lang, _fromErrorBank: true }));
-      const picked = [...dueErrors.slice(0, 3)];
+      const picked = mix(dueErrors).slice(0, 3);
       const seen = new Set(picked.map(x => x.exercise_id));
       for (const ex of pool) {
         if (picked.length >= 6) break;
@@ -8556,16 +8619,15 @@
     }
 
     function startConsolidationSession(lang, uid) {
-      const metaPack = getStructuredMetaForLang(lang);
-      const errPool = Object.values(state.errorBank).filter(e => !e.resolved && e.lang === lang).sort((a, b) => b.fail_count - a.fail_count).map(e => ({ ...e.exercise, _cefr: e.cefr, _lang: lang, _fromErrorBank: true }));
-      const allPool = getAllExercisesPool(lang);
+      const errPool = mix(Object.values(state.errorBank).filter(e => !e.resolved && e.lang === lang && (!e.exercise._unitId || e.exercise._unitId < uid))).sort((a, b) => b.fail_count - a.fail_count).map(e => ({ ...e.exercise, _cefr: e.cefr, _lang: lang, _fromErrorBank: true }));
+      const allPool = getAllExercisesPool(lang, uid);
       const picked = errPool.slice(0, 3);
       const seen = new Set(picked.map(x => x.exercise_id));
       for (const ex of allPool) {
         if (picked.length >= 5) break;
         if (!seen.has(ex.exercise_id)) { picked.push(ex); seen.add(ex.exercise_id); }
       }
-      startQueueSession({ title: `Unit ${String(uid).padStart(3, "0")} · 阶段巩固`, lang, cefr: "×20", progressKey: `${metaPack ? metaPack.keyPrefix : lang + "_pack_"}${uid}`, exercises: picked });
+      startQueueSession({ title: `Unit ${String(uid).padStart(3, "0")} · 阶段巩固`, lang, cefr: "复习", progressKey: `review_${lang}_${uid}`, exercises: picked });
     }
 
     function getStageCefrLevels(stage) {
@@ -8613,7 +8675,7 @@
       const cast = assignDialogueCast(u.immersion_content.script_segments);
       state.session = {
         kind: "immersion", unit: u, lang, progKey: progKey || `${lang}_pack_${u.unit_id}`,
-        blindMode: true, showZh: false,
+        blindMode: !["Pre-A1","N5","A1"].includes(u.cefr_level), showZh: false,
         cast, activeSegIdx: -1
       };
       document.getElementById("exercise-overlay").classList.remove("hidden");
@@ -8705,7 +8767,7 @@
         const prof = s.cast[seg.speaker] || { gender: "female" };
         s.activeSegIdx = idx;
         updateSegmentActiveHighlight("imm", idx);
-        speakText(seg.fr || seg.de || seg.it || seg.es || seg.ja || "", s.lang, false, prof.gender, () => {
+        speakText(seg[s.lang] || seg.text || "", s.lang, false, prof.gender, () => {
           if (state.session && state.session.kind === "immersion") {
             state.session.activeSegIdx = -1;
             updateSegmentActiveHighlight("imm", -1);
@@ -8728,7 +8790,8 @@
         startQueueSession({
           title: `Unit ${String(u.unit_id).padStart(3, "0")} · 理解测验`,
           lang: s.lang, cefr: u.cefr_level, progressKey: s.progKey,
-          exercises: imm.comprehension_questions.map(q => ({ ...q, _cefr: u.cefr_level, _lang: s.lang }))
+          unitId: u.unit_id,
+          exercises: mix(imm.comprehension_questions).map(q => ({ ...q, _cefr: u.cefr_level, _lang: s.lang }))
         });
       });
     }
@@ -8863,7 +8926,7 @@
       if (!item) { showToast("广播材料加载中"); return; }
       const segs = (item.segments || []).map(seg => ({
         speaker: seg.speaker || item.host || "播音员",
-        gender: seg.gender || item.host_gender || "male",
+        gender: seg.gender || (!seg.speaker || seg.speaker === item.host ? item.host_gender : null),
         text: seg.text || "",
         zh: seg.zh || ""
       }));
@@ -9028,7 +9091,8 @@
         lang: cfg.lang,
         cefr: cfg.cefr || "A1",
         progressKey: cfg.progressKey,
-        queue: cfg.exercises.map(ex => ({ ...ex })),
+        queue: cfg.exercises.map(ex => prepareQuestion({ _unitId: cfg.unitId, ...ex })),
+        lesson: cfg.lesson,
         initialTotal: cfg.exercises.length,
         index: 0,
         firstTryCorrect: 0,
@@ -9413,7 +9477,7 @@
           } else {
             SoundFX.wrong();
             recordMistake(ex, s.lang, ex._cefr || s.cefr, userAns);
-            s.queue.push({ ...ex, _isRetry: true });
+            s.queue.push({ ...prepareQuestion(ex), _isRetry: true });
           }
           renderQueueSession();
         } else {
@@ -9438,11 +9502,7 @@
             } else if (s.progressKey) {
               const acc = s.firstTryCorrect / Math.max(1, s.initialTotal);
               const prev = state.unitProgress[s.progressKey];
-              state.unitProgress[s.progressKey] = {
-                completedCount: (prev?.completedCount || 0) + 1,
-                bestAccuracy: Math.max(prev?.bestAccuracy || 0, acc),
-                lastStudiedTs: Date.now()
-              };
+              state.unitProgress[s.progressKey] = updateUnitProgress(prev, s.lesson, acc);
               saveState();
             }
             s.finished = true;

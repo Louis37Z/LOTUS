@@ -7,7 +7,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: lotus-radio-v1-repair
+  group: lotus-radio-v1
   cancel-in-progress: false
 jobs:
   render:
@@ -16,14 +16,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lang: [de]
+        lang: [fr, de, it, es, ja]
         shard: [0, 1]
     env:
       SUPERTONIC_MODEL_REVISION: 3cadd1ee6394adea1bd021217a0e650ede09a323
       BRANCH: radio-v1-${{ matrix.lang }}-${{ matrix.shard }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: |
@@ -41,7 +41,7 @@ jobs:
           else
             parent=$(git rev-parse HEAD)
           fi
-          for start in {0..45..5}; do
+          for start in {0..35..5}; do
             python tools/render_radio.py --lang ${{ matrix.lang }} --shard ${{ matrix.shard }} --start "$start" --limit 5 --out library
             git add library
             if ! git diff --cached --quiet "$parent" -- library; then

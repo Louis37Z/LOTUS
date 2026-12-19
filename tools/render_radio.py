@@ -17,8 +17,8 @@ parser.add_argument('--shard',type=int,choices=[0,1])
 parser.add_argument('--start',type=int,default=0)
 args = parser.parse_args()
 data = json.loads(Path('data/qb_media.js').read_text().split('=',1)[1].strip().rstrip(';'))
-tts = TTS(model_dir=args.model_dir,auto_download=not args.model_dir,intra_op_num_threads=2)
-voices = {v:tts.get_voice_style(v) for v in ('M1','M2','F1','F2')}
+tts = None
+voices = {}
 
 
 def render(lang, item):
@@ -34,6 +34,10 @@ def render(lang, item):
             and (folder/f'{i}.mp3').is_file() and (folder/f'{i}.mp3').stat().st_size==record['size']
             for i,(record,seg) in enumerate(zip(old,item['segments']))):
             return
+    global tts, voices
+    if tts is None:
+        tts = TTS(model_dir=args.model_dir,auto_download=not args.model_dir,intra_op_num_threads=2)
+        voices = {v:tts.get_voice_style(v) for v in ('M1','M2','F1','F2')}
     speakers = {}
     segments = []
     for i,seg in enumerate(item['segments']):

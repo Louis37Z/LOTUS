@@ -61,7 +61,10 @@ def check(page):
     page.wait_for_function('!ttsPlaying')
     assert page.evaluate('steps') == [0,1,-1]
     assert page.evaluate("lastSource.startsWith('在线') || lastSource.startsWith('系统')")
+    before = page.evaluate('edgeAudioBlobCache.size')
     page.evaluate("openStructuredStartSheet('fr',4)")
+    page.wait_for_function('n => edgeAudioBlobCache.size >= n + 3', arg=before)
+    assert not page.evaluate('ttsPlaying')
     phrase = page.locator("[data-imm-card] [data-gloss-tok=\"s'il vous plaît\"]")
     assert phrase.count() == 2
     phrase.first.click()

@@ -30,11 +30,14 @@ const studio = (() => {
     const voice = (gender === 'male' ? 'M' : 'F') + (slot % 5 + 1);
     const key = JSON.stringify([lang, voice, text, speed]);
     if (clips.has(key)) return Promise.resolve(clips.get(key));
+    if (current?.key === key) return current.promise;
     cancel();
-    return new Promise((resolve,reject) => {
+    const promise = new Promise((resolve,reject) => {
       current = {id:++serial, key, resolve, reject, timer:setTimeout(fail, 15000)};
       worker.postMessage({id:serial, text, lang, voice, speed});
     });
+    current.promise = promise;
+    return promise;
   }
   function warm() {
     if (worker) return;

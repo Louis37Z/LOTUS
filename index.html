@@ -221,6 +221,8 @@
   <script src="./gloss.js"></script>
   <script src="./study.js"></script>
   <script src="./speech.js"></script>
+  <script defer src="./data/radio_catalog.js"></script>
+  <script src="./recordings.js"></script>
   <script src="./playback.js"></script>
   <script src="./data/tts_config.js"></script>
   <script src="./data/fr_vbank.js"></script>
@@ -8660,7 +8662,7 @@
       };
       document.getElementById("exercise-overlay").classList.remove("hidden");
       renderBroadcastView();
-      primeScene();
+      state.session.recordingReady = radioLibrary.prepare(state.session);
     }
 
     function renderBroadcastView() {
@@ -8688,6 +8690,10 @@
             ${item.title_zh ? `<div class="text-xs" style="color:var(--muted)">${escapeHtml(item.title_zh)}</div>` : ""}
           </div>
 
+          <div class="flex items-center justify-between gap-2 text-xs">
+            <span id="bc-source" style="color:var(--muted)">正在查找录音</span>
+            <button id="bc-download" class="accent-text font-semibold py-2" hidden>缓存整篇</button>
+          </div>
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <div class="flex items-center gap-1.5">
               <button type="button" id="bc-play-all" class="px-3 py-1.5 rounded-lg text-xs font-semibold accent-bg flex items-center gap-1">${SVG.speaker}<span>全篇收听</span></button>
@@ -8731,6 +8737,8 @@
 
       const seqSegs = s.segs.map(seg => ({ speaker: seg.speaker, gender: seg.gender, [s.lang]: seg.text }));
 
+      radioLibrary.status(s,s.recordingStatus || '正在查找录音');
+      document.getElementById("bc-download").onclick = () => radioLibrary.download(s);
       document.getElementById("bc-close").addEventListener("click", closeExerciseSession);
       document.getElementById("bc-play-all").addEventListener("click", () => {
         playDialogueSequence(seqSegs, s.lang, s.cast, false, idx => { s.activeSegIdx = idx; updateSegmentActiveHighlight("bc", idx); });

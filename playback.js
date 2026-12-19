@@ -6,7 +6,7 @@ function voiceStatus(label, playing=false) {
   for (const el of document.querySelectorAll('[data-voice-status]')) el.textContent = label;
 }
 
-function playMedia(url, rate, label, token, done, fail, filter=false) {
+function playMedia(url, rate, label, token, done, fail, filter=false, release=null) {
   if (token !== speakSessionToken) return;
   // A MediaElementSource can only be bound once. Filtered broadcasts own their element.
   filter = filter && state.session?.kind === "broadcast";
@@ -27,6 +27,7 @@ function playMedia(url, rate, label, token, done, fail, filter=false) {
     audio.onplaying = audio.onended = audio.onerror = audio.onloadedmetadata = null;
     audio.pause();
     if (filter) radio.release();
+    release?.();
     activeAudio = resumeMedia = cancelAttempt = null;
     ttsResumeFn = null;
     if (next && token === speakSessionToken) next();
@@ -158,6 +159,11 @@ function playSpeech(text,lang,slow,gender,done,slot,token,lines,cast,start) {
     retry();
     if (mode !== 'studio' && (mode !== 'native' || bundled)) bufferSpeech(lang,slow,chunks.slice(index),gender,slot,rate,lines,cast,start);
   }
+  const s = state.session;
+  if (s?.kind==='broadcast' && s.recordingReady && lang===s.lang &&
+      text===cleanTextForTTS(s.segs[s.activeSegIdx]?.text,lang)) {
+    return radioLibrary.play(s,s.activeSegIdx,rate,token,done,next);
+  }
   next();
 }
 
@@ -230,6 +236,7 @@ function studyLookahead(lang) {
   const s = state.session;
   let lines = [], cast = {}, start = 0;
   if (s?.lang === lang) {
+    if (s.kind === 'broadcast' && s.recordings) return {lines,cast,start};
     if (s.kind === 'immersion' || s.kind === 'broadcast') {
       lines = s.segs || s.unit.immersion_content.script_segments;
       cast = s.cast;
@@ -261,7 +268,7 @@ function primeScene() {
   if (s.kind === 'immersion') {
     if (!window['LOTUS_BUILTIN_'+s.lang.toUpperCase()]?.units?.includes(s.unit)) return;
   } else {
-    const type = s.kind === 'broadcast' ? 'broadcasts' : 'readings';
+    const type = 'readings';
     if (![window.LOTUS_BUILTIN_MEDIA,window.LOTUS_BUILTIN_QBMEDIA].some(pack =>
         pack?.[s.lang]?.[type]?.includes(s.item))) return;
   }

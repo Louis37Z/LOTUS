@@ -52,9 +52,11 @@ if __name__ == '__main__':
         page.goto(f'http://127.0.0.1:{server.server_port}/')
         gaps = play(page)
         print('Gaps (ms)',gaps,'requests',len(requests),flush=True)
-        assert len(gaps)==5 and max(gaps)<800 and len(requests)==6
-        assert len(play(page))==5 and len(requests)==6
+        # Six lines plus their shared clickable word "phrase".
+        assert len(gaps)==5 and max(gaps)<800
+        assert len(requests)==len(set(requests))==7
+        assert len(play(page))==5 and len(requests)==7
         page.reload()
-        assert len(play(page))==5 and len(requests)==12
+        assert len(play(page))==5 and len(requests)==14
         browser.close()
         server.shutdown()

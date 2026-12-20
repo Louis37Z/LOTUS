@@ -4188,7 +4188,7 @@
       const exact = [];
       const regional = [];
       cachedVoices.forEach(v => {
-        if (!v.lang) return;
+        if (!v.lang || !v.localService) return;
         const vl = v.lang.toLowerCase().replace("_", "-");
         if (vl === lower) exact.push(v);
         else if (vl.startsWith(prefix + "-") || vl === prefix) regional.push(v);
@@ -4329,7 +4329,7 @@
       if (s?.kind !== "broadcast") return;
       s.noRadio = true;
       if (s.radioOn && !s.radioWarned) {
-        showToast("当前音源仅支持原声，使用本地模型可开启广播音效");
+        showToast("当前浏览器无法启用广播音效，将播放原声");
         s.radioWarned = true;
       }
     }

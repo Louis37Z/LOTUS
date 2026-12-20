@@ -2,21 +2,23 @@
 const unitAudio = (() => {
   let owner, controller = new AbortController();
   const files = new Map(), queue = [], planned = new Set();
-  let workers = 0, completed = 0, errors = 0;
+  let workers = 0, completed = 0;
+  const errors = new Set();
   function refresh() {
     if (typeof document==='undefined') return;
     const node=document.querySelector('[data-unit-audio]');
     if (!node || !planned.size) return;
     node.textContent = completed===planned.size
-      ? (errors?'部分录音未就绪，点击播放时重试':'本单元录音已就绪 · 退出后自动释放')
-      : '正在缓存本单元录音 '+(completed-errors)+'/'+planned.size;
+      ? (errors.size?'部分录音未就绪，点击播放时重试':'本单元录音已就绪 · 退出后自动释放')
+      : '正在缓存本单元录音 '+(completed-errors.size)+'/'+planned.size;
   }
   function end() {
     controller.abort();
     controller = new AbortController();
     files.clear();
     planned.clear();
-    queue.length = workers = completed = errors = 0;
+    errors.clear();
+    queue.length = workers = completed = 0;
     owner = null;
   }
   function begin(key) {
@@ -38,6 +40,7 @@ const unitAudio = (() => {
         const blob=await response.blob();
         if (signal.aborted || blob.size<100 || (size && blob.size!==size) || /^text\//.test(blob.type))
           throw new Error('Incomplete recording');
+        if (errors.delete(url)) refresh();
         return blob;
       }).catch(error=>{
         if (!signal.aborted) files.delete(url);
@@ -52,9 +55,9 @@ const unitAudio = (() => {
   function pump() {
     const signal=controller.signal;
     while (queue.length && workers<4) {
-      const task=queue.shift();
+      const {url,task}=queue.shift();
       workers++;
-      task().catch(()=>{ if (!signal.aborted) errors++; }).finally(()=>{
+      task().catch(()=>{ if (!signal.aborted) errors.add(url); }).finally(()=>{
         if (!signal.aborted) { workers--; completed++; refresh(); pump(); }
       });
     }
@@ -62,7 +65,7 @@ const unitAudio = (() => {
   function schedule(url,task) {
     if (!url || planned.has(url)) return;
     planned.add(url);
-    queue.push(task);
+    queue.push({url,task});
     pump();
   }
   function location(text,lang,gender,slot) {
@@ -83,9 +86,9 @@ const unitAudio = (() => {
   }
   // Queue dictionary pronunciations behind complete sentences and speaker turns.
   function terms(texts,lang) {
-    if (typeof ensureVBankIndexes!=='function') return;
+    if (!texts.length || typeof ensureVBankIndexes!=='function') return;
     const signal=controller.signal;
-    queueMicrotask(()=>{
+    setTimeout(()=>{
       if (signal.aborted) return;
       ensureVBankIndexes();
       for (const text of texts) {
@@ -130,6 +133,8 @@ const unitAudio = (() => {
     }
     for (const v of s.preVocab||[]) vocab(v,lang);
     for (const q of s.queue||[]) add(q.audio_text||q.audioText,lang);
+    if (s.kind==='vbank') terms(s.items.map(item=>item.e),lang);
+    if (s.kind==='queue' && !u) terms(s.queue.map(item=>item.audio_text||item.audioText),lang);
     for (const item of s.items||[]) {
       if (s.kind==='qbank') add(questionSpeech(item),lang);
       else vocab(item,lang);
@@ -146,5 +151,15 @@ if (typeof window!=='undefined') {
   for (const key of ['lotus-radio-v1','lotus-speech-v1','lotus-supertonic-3-v1']) {
     try { window.caches?.delete(key).catch(()=>{}); } catch {}
   }
+  window.addEventListener('pageshow',event=>{
+    if (!event.persisted) return;
+    const s=state.session;
+    if (s && !s.finished && s.phase!=='done') {
+      unitAudio.session(s);
+      if (s.kind==='broadcast') s.recordingReady=radioLibrary.prepare(s);
+    } else if (state.activeTab==='flashcards' && state.fcSection!=='hub' && state.fcIndex<state.fcDeck.length) {
+      unitAudio.deck(state.fcDeck,state.selectedLang);
+    }
+  });
   window.addEventListener('pagehide',()=>{stopAllTTS();unitAudio.end();});
 }

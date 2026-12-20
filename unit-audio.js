@@ -2,13 +2,13 @@
 const unitAudio = (() => {
   let owner, controller = new AbortController();
   const files = new Map(), queue = [], planned = new Set();
-  let workers = 0, completed = 0;
+  let workers = 0, completed = 0, indexing = 0;
   const errors = new Set();
   function refresh() {
     if (typeof document==='undefined') return;
     const node=document.querySelector('[data-unit-audio]');
     if (!node || !planned.size) return;
-    node.textContent = completed===planned.size
+    node.textContent = !indexing && completed===planned.size
       ? (errors.size?'部分录音未就绪，点击播放时重试':'本单元录音已就绪 · 退出后自动释放')
       : '正在缓存本单元录音 '+(completed-errors.size)+'/'+planned.size;
   }
@@ -18,43 +18,70 @@ const unitAudio = (() => {
     files.clear();
     planned.clear();
     errors.clear();
-    queue.length = workers = completed = 0;
+    queue.length = workers = completed = indexing = 0;
     owner = null;
+    if (typeof document!=='undefined') document.getElementById('unit-mouse')?.remove();
   }
   function begin(key) {
     if (owner===key) return false;
     end();
     owner=key;
+    if (typeof document!=='undefined' && (typeof key==='string' || ['immersion','broadcast','reading'].includes(key.kind)))
+      showUnitMouse();
     return true;
   }
-  function get(url,size) {
-    if (files.has(url)) return files.get(url);
-    const signal=controller.signal;
+  function mirror(url) {
+    return url.replace(/^https:\/\/raw\.githubusercontent\.com\/Louis37Z\/LOTUS\/([^/]+)\//,
+      'https://cdn.jsdelivr.net/gh/Louis37Z/LOTUS@$1/');
+  }
+  async function download(url,size,signal,timeout) {
     const request=new AbortController();
     const cancel=()=>request.abort();
     signal.addEventListener('abort',cancel,{once:true});
-    const timeout=setTimeout(cancel,12000);
-    const job=fetch(url,{signal:request.signal,cache:'no-store',referrerPolicy:'no-referrer'})
-      .then(async response=>{
-        if (!response.ok) throw Object.assign(new Error('Recording unavailable'),{status:response.status});
-        const blob=await response.blob();
-        if (signal.aborted || blob.size<100 || (size && blob.size!==size) || /^text\//.test(blob.type))
-          throw new Error('Incomplete recording');
-        if (errors.delete(url)) refresh();
-        return blob;
-      }).catch(error=>{
-        if (!signal.aborted) files.delete(url);
-        throw error;
-      }).finally(()=>{
-        signal.removeEventListener('abort',cancel);
-        clearTimeout(timeout);
-      });
+    const timer=setTimeout(cancel,timeout);
+    try {
+      const response=await fetch(url,{signal:request.signal,cache:'no-store',referrerPolicy:'no-referrer'});
+      if (!response.ok) throw Object.assign(new Error('Recording unavailable'),{status:response.status});
+      const blob=await response.blob();
+      if (signal.aborted || blob.size<100 || (size && blob.size!==size) ||
+          /^(text\/|application\/json)/i.test(blob.type)) throw new Error('Incomplete recording');
+      return url.includes('.mp3') && blob.type!=='audio/mpeg' ? blob.slice(0,blob.size,'audio/mpeg') : blob;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort',cancel);
+    }
+  }
+  async function load(url,size,signal,alternate) {
+    const backup=mirror(url);
+    const first=alternate ? backup : url;
+    const second=alternate ? url : backup;
+    try { return await download(first,size,signal,backup===url?12000:4500); }
+    catch (error) {
+      if (signal.aborted || backup===url) throw error;
+      try { return await download(second,size,signal,10000); }
+      catch (other) {
+        if (error.status===404 && other.status===404) other.missing=true;
+        throw other;
+      }
+    }
+  }
+  function get(url,size,alternate=false) {
+    if (files.has(url)) return files.get(url);
+    const signal=controller.signal;
+    const job=load(url,size,signal,alternate).then(blob=>{
+      if (signal.aborted) throw new Error('Activity closed');
+      if (errors.delete(url)) refresh();
+      return blob;
+    }).catch(error=>{
+      if (files.get(url)===job) files.delete(url);
+      throw error;
+    });
     files.set(url,job);
     return job;
   }
   function pump() {
     const signal=controller.signal;
-    while (queue.length && workers<4) {
+    while (queue.length && workers<(queue[0].word ? 2 : 4)) {
       const {url,task}=queue.shift();
       workers++;
       task().catch(()=>{ if (!signal.aborted) errors.add(url); }).finally(()=>{
@@ -62,10 +89,11 @@ const unitAudio = (() => {
       });
     }
   }
-  function schedule(url,task) {
+  function schedule(url,task,word=false) {
     if (!url || planned.has(url)) return;
     planned.add(url);
-    queue.push({url,task});
+    const pos=word ? -1 : queue.findIndex(entry=>entry.word);
+    queue.splice(pos<0?queue.length:pos,0,{url,task,word});
     pump();
   }
   function location(text,lang,gender,slot) {
@@ -74,11 +102,11 @@ const unitAudio = (() => {
     const {key,shard}=clipId(lang,text,gender,slot);
     return 'https://raw.githubusercontent.com/Louis37Z/LOTUS/say-v1-'+lang+'-'+shard+'/library/'+key.slice(0,2)+'/'+key+'.mp3';
   }
-  function add(raw,lang,profile={}) {
+  function add(raw,lang,profile={},word=false) {
     const text=cleanTextForTTS(raw,lang);
     if (!text) return;
     const url=location(text,lang,profile.gender,profile.slotIdx);
-    schedule(url,()=>get(url));
+    schedule(url,()=>get(url),word);
   }
   function dialogue(lines,lang,cast) {
     for (const line of lines) add(line[lang]||line.text,lang,cast[line.speaker]||line);
@@ -88,15 +116,19 @@ const unitAudio = (() => {
   function terms(texts,lang) {
     if (!texts.length || typeof ensureVBankIndexes!=='function') return;
     const signal=controller.signal;
+    indexing++;
+    const delay=document.getElementById('unit-mouse') ? 1000 : 0;
     setTimeout(()=>{
       if (signal.aborted) return;
+      indexing--;
       ensureVBankIndexes();
       for (const text of texts) {
         if (!text) continue;
         for (const part of segmentGloss(text,lang,_vbankWordIndex[lang],glossPrefixes[lang]))
-          if (part.clickable) add(part.text,lang);
+          if (part.clickable) add(part.text,lang,{},true);
       }
-    });
+      refresh();
+    },delay);
   }
   function vocab(v,lang) {
     add(v.term||v.w||v.audioText,lang);
@@ -162,4 +194,17 @@ if (typeof window!=='undefined') {
     }
   });
   window.addEventListener('pagehide',()=>{stopAllTTS();unitAudio.end();});
+}
+
+function showUnitMouse() {
+  const badge=document.createElement('div');
+  badge.id='unit-mouse';
+  badge.setAttribute('aria-hidden','true');
+  badge.innerHTML='<img src="./icon.jpg" alt=""><i>♪</i><i>♫</i>';
+  document.body.append(badge);
+  badge.addEventListener('animationend',event=>{
+    if (event.target===badge) badge.remove();
+  });
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+    setTimeout(()=>badge.remove(),1000);
 }

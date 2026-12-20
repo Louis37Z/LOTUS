@@ -1,5 +1,5 @@
 // Keep one media element across turns so mobile playback permission carries over.
-let player, resumeMedia, cancelAttempt, lastSource = '';
+let player, radioPlayer, resumeMedia, cancelAttempt, lastSource = '';
 function voiceStatus(label, playing=false) {
   if (playing) lastSource = label;
   for (const el of document.querySelectorAll('[data-voice-status]')) el.textContent = label;
@@ -7,9 +7,9 @@ function voiceStatus(label, playing=false) {
 
 function playMedia(url, rate, label, token, done, fail, filter=false, release=null) {
   if (token !== speakSessionToken) return;
-  // A MediaElementSource can only be bound once. Filtered broadcasts own their element.
+  // Keep a dedicated element for the Web Audio graph across all broadcast turns.
   filter = filter && state.session?.kind === "broadcast";
-  const audio = filter ? new Audio() : (player ??= new Audio());
+  const audio = filter ? (radioPlayer ??= new Audio()) : (player ??= new Audio());
   activeAudio = audio;
   let settled = false, position = 0, idle = 0;
   const timer = setInterval(() => {
@@ -40,7 +40,15 @@ function playMedia(url, rate, label, token, done, fail, filter=false, release=nu
   audio.playbackRate = rate;
   if (filter) {
     state.session.noRadio = !radio.attach(audio,state.session.radioOn);
-    if (state.session.noRadio) radioUnavailable();
+    if (state.session.noRadio) {
+      radioUnavailable();
+      // A previously connected element cannot produce sound with a suspended context.
+      if (radio.bound()) {
+        radioPlayer=null;
+        radio.reset();
+        return finish(fail);
+      }
+    }
   } else radioUnavailable();
   const play = () => {
     if (settled || token !== speakSessionToken) return;
@@ -103,7 +111,7 @@ function bundledLine(text,lang,gender,slot) {
   return i >= 0 && !slot && gender === (i%2 ? 'male':'female') ? './audio/'+lang+i+'.mp3' : '';
 }
 
-async function playSpeech(text,lang,slow,gender,done,slot,token) {
+async function playSpeech(text,lang,slow,gender,done,slot,token,repair=false) {
   const rate=getTargetPlaybackSpeed(lang,gender,slow);
   const s=state.session;
   if (s?.kind==='broadcast' && s.recordingReady && lang===s.lang &&
@@ -121,21 +129,29 @@ async function playSpeech(text,lang,slow,gender,done,slot,token) {
   const failed=()=>{
     if (token!==speakSessionToken) return;
     unitAudio.drop(path);
+    if (!repair) return playSpeech(text,lang,slow,gender,done,slot,token,true);
     retry();
   };
   try {
     voiceStatus('正在准备录音…');
-    const blob=await unitAudio.get(path);
+    const blob=await unitAudio.get(path,undefined,repair);
     if (token!==speakSessionToken) return;
     const url=URL.createObjectURL(blob);
     const label=path.startsWith('./')?'内置示范':'云端录音 · '+clipId(lang,text,gender,slot).voice;
     playMedia(url,rate,label,token,done,failed,false,()=>URL.revokeObjectURL(url));
   } catch(error) {
     if (token!==speakSessionToken) return;
-    if (error.status!==404) return retry();
+    retry();
+    if (!error.missing || !resolveGenderVoicePair(lang).all.length) return;
     // Imported lessons and ad-hoc words may have no published clip.
-    const fallback=()=>playSystem(text,lang,gender,slot,rate,token,done,retry);
-    if (ttsPaused) ttsResumeFn=fallback;
-    else fallback();
+    const device=document.getElementById('tts-device');
+    device.hidden=false;
+    device.onclick=()=>{
+      if (token!==speakSessionToken) return;
+      ttsResumeFn=null;
+      ttsPaused=false;
+      syncTTSPauseUI();
+      playSystem(text,lang,gender,slot,rate,token,done,retry);
+    };
   }
 }

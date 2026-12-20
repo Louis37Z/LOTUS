@@ -22,8 +22,8 @@ const radioLibrary = (() => {
     return s.recordingBase+i+'.mp3?bytes='+s.recordings[i].size;
   }
 
-  async function clip(s,i) {
-    const blob=await unitAudio.get(urlFor(s,i),s.recordings[i].size);
+  async function clip(s,i,alternate=false) {
+    const blob=await unitAudio.get(urlFor(s,i),s.recordings[i].size,alternate);
     if (state.session===s) {
       s.recordings[i].ready=true;
       const count=s.recordings.filter(e=>e.ready).length;
@@ -66,7 +66,7 @@ const radioLibrary = (() => {
     }
   }
 
-  async function play(s,i,rate,token,done) {
+  async function play(s,i,rate,token,done,repair=false) {
     const ready=await s.recordingReady;
     if (token!==speakSessionToken || s!==state.session) return;
     const retry=()=>{
@@ -83,10 +83,15 @@ const radioLibrary = (() => {
     };
     if (!ready) return retry();
     try {
-      const blob=await clip(s,i);
+      const blob=await clip(s,i,repair);
       if (token!==speakSessionToken || s!==state.session) return;
       const url=URL.createObjectURL(blob);
-      playMedia(url,rate,'广播录音 · '+s.recordings[i].voice,token,done,retry,true,()=>URL.revokeObjectURL(url));
+      const failed=()=>{
+        if (repair) return retry();
+        unitAudio.drop(urlFor(s,i));
+        play(s,i,rate,token,done,true);
+      };
+      playMedia(url,rate,'广播录音 · '+s.recordings[i].voice,token,done,failed,true,()=>URL.revokeObjectURL(url));
     } catch { retry(); }
   }
   return {prepare,play,status};

@@ -13,7 +13,34 @@
   <link rel="icon" type="image/jpeg" href="./icon.jpg" />
   <link rel="apple-touch-icon" href="./icon.jpg" />
   <link rel="stylesheet" href="./utilities.css">
+  <link rel="preload" href="./icon.jpg" as="image">
+  <link rel="preconnect" href="https://raw.githubusercontent.com" crossorigin>
   <style>
+    #unit-mouse {
+      position:fixed; z-index:9999; pointer-events:none; left:50%; top:42%;
+      width:100px; height:100px; margin:-50px; overflow:hidden; border-radius:50%;
+      background:white; box-shadow:0 8px 36px #14213d26,0 0 0 5px var(--accent-soft);
+      animation:mouse-visit 1s both;
+    }
+    #unit-mouse img { width:100%; animation:mouse-hop .46s ease-in-out 2; transform-origin:50% 95%; }
+    #unit-mouse i { position:absolute; top:6px; left:42px; color:var(--accent); font:bold 22px sans-serif; animation:mouse-song .65s .08s both; }
+    #unit-mouse i+i { left:68px; animation-delay:.28s; font-size:17px; }
+    @keyframes mouse-visit {
+      0%,100% { opacity:0; transform:translateY(8px) scale(.86) }
+      14%,82% { opacity:1; transform:none }
+    }
+    @keyframes mouse-hop {
+      0%,100% { transform:translateY(10px) rotate(-4deg) }
+      50% { transform:translateY(-4px) rotate(5deg) }
+    }
+    @keyframes mouse-song {
+      from { opacity:0; transform:translate(-10px,18px) scale(.4) }
+      40% { opacity:1 }
+      to { opacity:0; transform:translate(6px,-10px) rotate(15deg) }
+    }
+    @media (prefers-reduced-motion:reduce) {
+      #unit-mouse,#unit-mouse img,#unit-mouse i { animation:none }
+    }
     :root {
       --accent: #3873c7;
       --accent-soft: rgba(56, 115, 199, 0.10);
@@ -208,7 +235,7 @@
     </div>
 
     <!-- Bottom Sheet Root -->
-    <div id="tts-float-ctrl" class="hidden fixed right-4 bottom-20 z-50 flex items-center gap-1.5 px-3 py-2 rounded-full shadow-lg card" style="z-index:55;border:1.5px solid var(--accent);"><span data-voice-status class="text-xs truncate" style="max-width:42vw"></span><button type="button" id="tts-float-toggle" class="text-xs font-semibold accent-text px-1">暂停</button><span style="color:var(--border)">|</span><button type="button" id="tts-float-stop" class="text-xs font-medium px-1" style="color:var(--muted)">停止</button></div>
+    <div id="tts-float-ctrl" class="hidden fixed right-4 bottom-20 z-50 flex items-center gap-1.5 px-3 py-2 rounded-full shadow-lg card" style="z-index:55;border:1.5px solid var(--accent);"><span data-voice-status class="text-xs truncate" style="max-width:42vw"></span><button type="button" hidden id="tts-device" class="text-xs accent-text">本机朗读</button><button type="button" id="tts-float-toggle" class="text-xs font-semibold accent-text px-1">暂停</button><span style="color:var(--border)">|</span><button type="button" id="tts-float-stop" class="text-xs font-medium px-1" style="color:var(--muted)">停止</button></div>
   <div id="token-gloss-pop" role="status" class="hidden fixed inset-x-4 bottom-24 z-50 max-w-md mx-auto card p-3.5 shadow-2xl space-y-2" style="z-index:60;border:1.5px solid var(--accent);"></div>
   <div id="sheet-root"></div>
 
@@ -219,13 +246,13 @@
   <script src="./data/fill_zh.js"></script>
   <script src="./learning.js"></script>
   <script src="./gloss.js"></script>
-  <script src="./study.js"></script>
-  <script src="./speech.js"></script>
+  <script src="./study.js?v=audio2"></script>
+  <script src="./speech.js?v=audio2"></script>
   <script defer src="./data/radio_catalog.js"></script>
-  <script src="./clips.js"></script>
-  <script src="./unit-audio.js"></script>
-  <script src="./recordings.js"></script>
-  <script src="./playback.js"></script>
+  <script src="./clips.js?v=audio2"></script>
+  <script src="./unit-audio.js?v=audio2"></script>
+  <script src="./recordings.js?v=audio2"></script>
+  <script src="./playback.js?v=audio2"></script>
   <script src="./data/fr_vbank.js"></script>
   <script src="./data/de_vbank.js"></script>
   <script src="./data/it_vbank.js"></script>
@@ -4261,6 +4288,8 @@
     function syncTTSPauseUI() {
       const wrap = document.getElementById("tts-float-ctrl");
       const tog = document.getElementById("tts-float-toggle");
+      const device = document.getElementById("tts-device");
+      if (!ttsPaused) { device.hidden = true; device.onclick = null; }
       if (wrap && tog) {
         if (ttsPlaying || ttsPaused) {
           wrap.classList.remove("hidden");
@@ -7155,7 +7184,7 @@
         const v = vocabs.find(x => x.id === btn.dataset.frpConj);
         if (v) openConjugationSheet(v);
       }));
-      document.getElementById("frp-start-btn").addEventListener("click", () => { SoundFX.tap(); closeSheet(); openStructuredStartSheet(lang, uid); });
+      document.getElementById("frp-start-btn").addEventListener("click", () => { SoundFX.tap(); closeSheet(true); openStructuredStartSheet(lang, uid); });
     }
 
 
@@ -8464,8 +8493,8 @@
       };
       unitAudio.session(state.session);
       document.getElementById("exercise-overlay").classList.remove("hidden");
-      renderBroadcastView();
       state.session.recordingReady = radioLibrary.prepare(state.session);
+      renderBroadcastView();
     }
 
     function renderBroadcastView() {

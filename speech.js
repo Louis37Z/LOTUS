@@ -18,13 +18,13 @@ function characterStyle(name, cast) {
 // Only same-origin or blob audio can safely enter Web Audio. Cross-origin
 // elements without CORS would become silent when attached to a source node.
 const radio = (() => {
-  let ctx, source, dry, wet;
+  let ctx, source, dry, wet, high;
   function unlock() {
     try {
       const Context = window.AudioContext || window.webkitAudioContext;
       if (!Context) return;
       ctx ??= new Context();
-      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      if (ctx.state !== 'running') ctx.resume().catch(() => {});
     } catch (_) { /* Keep ordinary audio available. */ }
   }
   function enable(on) {
@@ -34,19 +34,24 @@ const radio = (() => {
   }
   function release() {
     source?.disconnect();
-    source = null;
   }
   function attach(audio, on) {
     release();
     if (!ctx || ctx.state !== 'running') return false;
     try {
+      if (source) {
+        source.connect(dry);
+        source.connect(high);
+        enable(on);
+        return true;
+      }
       if (!dry) {
         dry = ctx.createGain();
         wet = ctx.createGain();
         dry.connect(ctx.destination);
         wet.connect(ctx.destination);
       }
-      const high = ctx.createBiquadFilter();
+      high = ctx.createBiquadFilter();
       high.type = 'highpass';
       high.frequency.value = 130;
       const low = ctx.createBiquadFilter();
@@ -71,5 +76,5 @@ const radio = (() => {
       return false;
     }
   }
-  return {unlock,enable,release,attach};
+  return {unlock,enable,release,attach,bound:()=>Boolean(source),reset:()=>{release();source=null;}};
 })();

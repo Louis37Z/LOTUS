@@ -89,6 +89,8 @@ function openRolePractice(lang, unit, role) {
   const speakers = [...new Set(lines.map(line => line.speaker))];
   const actor = role || speakers[1] || speakers[0];
   const cast = assignDialogueCast(lines);
+  if (!state.session) unitAudio.begin(unit || lines);
+  unitAudio.dialogue(lines,lang,cast);
   const body = openSheet(unit?.immersion_content.scene_title || '初次见面', `
     <div class="flex gap-2 flex-wrap">${speakers.map((name,i)=>`<button data-role="${i}" aria-pressed="${name===actor}" class="rounded-xl px-3 py-2 text-sm ${name===actor?'accent-bg':'card-sub'}">扮演 ${escapeHtml(name)}</button>`).join('')}</div>
     <p class="text-xs" style="color:var(--muted)">先听对方说，再按中文提示开口。点开自己的台词核对。</p>

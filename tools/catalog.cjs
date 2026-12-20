@@ -13,6 +13,8 @@ vm.runInNewContext([
   part(page,'function inferSpeakerGender','const CourseDB'),
   part(page,'function cleanTextForTTS','function splitTTSChunks'),
   part(study,'const soundPairs','function soundLesson')+'this.pairs=soundPairs;',
+  part(page,'const CURRICULUM =','const FR_712 =')+'this.courses=CURRICULUM.courses;this.cross=CROSS_LING_RAW.entries;',
+  part(page,'const VOICE_LANG_META','const ELOQUENCE_MALE_HINTS')+'this.samples=VOICE_LANG_META;',
   part(page,'const CONJ_BANK =','\n')+'this.conj=CONJ_BANK;'
 ].join('\n'),ctx);
 global.window={};
@@ -49,7 +51,19 @@ for(const lang of process.argv.slice(2)) {
     for(const r of source[lang].readings) for(const p of r.paragraphs||[r]) add(p.text);
   for(const v of Object.values(window[prefix+'VBANK'].by_level).flat()) {add(v.w);add(v.e);}
   for(const q of Object.values(window[prefix+'QBANK'].by_level).flat())
-    add(/_{2,}/.test(q.prompt)?q.prompt.replace(/_{2,}/g,q.answer):q.answer);
+    add(ctx.questionSpeech(q));
+  for(const u of ctx.courses.find(c=>c.language===lang)?.units||[]) {
+    for(const v of u.vocabulary||[]) {
+      add(v.term);add(v.exampleSentence);
+      for(const t of v.conjugations||[]) for(const r of t.rows) add(r.form);
+    }
+    for(const e of u.exercises||[]) add(e.audioText);
+  }
+  for(const e of ctx.cross) for(const c of e.comparisons) if(c.langCode===lang) add(c.form);
+  for(const slotIdx of [0,1]) {
+    add(ctx.samples[lang].sampleM,{gender:'male',slotIdx});
+    add(ctx.samples[lang].sampleF,{gender:'female',slotIdx});
+  }
   console.error(lang,table.size);
   for(const entry of table.values()) console.log(JSON.stringify(entry));
 }

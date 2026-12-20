@@ -21,7 +21,10 @@ for r in items[start:start+300]:
                   auto_download=len(sys.argv)==3,intra_op_num_threads=2)
         voices = {v:tts.get_voice_style(v) for v in ('F1','F2','M1','M2')}
     text = r['text'].replace('„','"').replace('‚',"'")
-    for term,kana in [('螺鈿','らでん'),('訓詁学','くんこがく'),('佚書','いつしょ'),('頽廃','たいはい')]:
+    for term,kana in [('螺鈿','らでん'),('訓詁学','くんこがく'),('佚書','いつしょ'),('頽廃','たいはい'),
+                      ('巨擘','きょはく'),('慫慂','しょうよう'),('濫觴','らんしょう'),
+                      ('剴切','がいせつ'),('嫋やか','たおやか'),('睥睨','へいげい'),
+                      ('繙く','ひもとく'),('余韻嫋々','よいんじょうじょう'),('春風駘蕩','しゅんぷうたいとう')]:
         text = text.replace(term,kana)
     try:
         np.random.seed(int(key[:8],16))

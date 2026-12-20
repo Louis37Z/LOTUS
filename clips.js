@@ -7,5 +7,11 @@ function clipId(lang,text,gender,slot=0) {
     b=Math.imul(b,33)^c.codePointAt(0);
   }
   const key=[a,b].map(n=>(n>>>0).toString(16).padStart(8,'0')).join('');
-  return {key,voice,shard:a&3};
+  return {key,voice,shard:a&(lang==='fr'?15:3)};
+}
+
+function questionSpeech(q) {
+  if (/_{2,}/.test(q.prompt)) return q.prompt.replace(/_{2,}/g,q.answer);
+  const term=q.prompt.match(/「([^」]+)」.*(?:释义|意思|含义|中文|意味)/);
+  return term?.[1] || q.answer;
 }

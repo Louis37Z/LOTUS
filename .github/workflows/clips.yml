@@ -7,7 +7,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: lotus-say-others
+  group: lotus-say-v1
   cancel-in-progress: false
 jobs:
   render:
@@ -16,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lang: [de, it, es, ja]
-        shard: [0, 1, 2, 3]
+        lang: [fr]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     env:
       SUPERTONIC_MODEL_REVISION: 3cadd1ee6394adea1bd021217a0e650ede09a323
       BRANCH: say-v1-${{ matrix.lang }}-${{ matrix.shard }}
@@ -35,19 +35,24 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git ls-remote --exit-code --heads origin "$BRANCH"; then
             git fetch --depth=1 origin "$BRANCH"
+            git read-tree FETCH_HEAD
             git restore --source FETCH_HEAD --staged --worktree -- library
             parent=$(git rev-parse FETCH_HEAD)
           else
-            parent=$(git rev-parse HEAD)
+            git read-tree --empty
+            parent=$(git mktree </dev/null)
+            parent=$(git commit-tree "$parent" -m "Initialize $BRANCH")
           fi
           node tools/catalog.cjs ${{ matrix.lang }} > /tmp/catalog
-          count=$(grep -c '"shard":${{ matrix.shard }}' /tmp/catalog)
+          python -c "import json,pathlib;print(''.join(s for s in open('/tmp/catalog') if not pathlib.Path('library', (k:=json.loads(s)['key'])[:2],k+'.mp3').exists()),end='')" >/tmp/missing
+          if ! grep -q '"shard":${{ matrix.shard }},' /tmp/missing; then exit 0; fi
+          count=$(grep -c '"shard":${{ matrix.shard }},' /tmp/missing)
           for ((start=0; start<count; start+=300)); do
-            python tools/render_clips.py ${{ matrix.shard }} "$start" < /tmp/catalog
+            python tools/render_clips.py ${{ matrix.shard }} "$start" < /tmp/missing
             git add library
             if ! git diff --cached --quiet "$parent" -- library; then
               parent=$(git commit-tree "$(git write-tree)" -p "$parent" -m "Render $BRANCH batch $start")
-              git push origin "$parent:refs/heads/$BRANCH"
+              git push origin "$parent:refs/heads/$BRANCH" 2>&1 | tee /tmp/push || { echo "::error::$(tail -c 500 /tmp/push | tr '\n' ' ')"; exit 1; }
             fi
           done
           test ! -e /tmp/failed-clips

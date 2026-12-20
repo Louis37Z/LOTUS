@@ -222,9 +222,10 @@
   <script src="./study.js"></script>
   <script src="./speech.js"></script>
   <script defer src="./data/radio_catalog.js"></script>
+  <script src="./clips.js"></script>
+  <script src="./unit-audio.js"></script>
   <script src="./recordings.js"></script>
   <script src="./playback.js"></script>
-  <script src="./data/tts_config.js"></script>
   <script src="./data/fr_vbank.js"></script>
   <script src="./data/de_vbank.js"></script>
   <script src="./data/it_vbank.js"></script>
@@ -3649,11 +3650,8 @@
       bankLevels: saved.bankLevels || {},
       darkMode: Boolean(saved.darkMode),
       soundEnabled: saved.soundEnabled !== false,
-      voicePrefs: saved.voicePrefs || {},
       radioOn: Boolean(saved.radioOn),
-      voiceEngine: ["native","studio","online_formant"].includes(saved.voiceEngine) ? saved.voiceEngine : "edge",
       ttsSpeed: Number(saved.ttsSpeed) || 1.0,
-      edgeTtsUrl: saved.edgeTtsUrl || "",
       qbankLevel: saved.qbankLevel || "A1",
       qbankDailyGoal: saved.qbankDailyGoal || 20,
       qbankFilter: "all",
@@ -3928,13 +3926,6 @@
       ja: { name: "日语", bcp47: "ja-JP", sampleM: "こんにちは、健二です。よろしくお願いします。", sampleF: "こんにちは、由紀です。お元気ですか？" },
       de: { name: "德语", bcp47: "de-DE", sampleM: "Hallo, ich heiße Lukas. Freut mich, dich kennenzulernen!", sampleF: "Guten Tag, ich bin Clara. Wie geht es dir heute?" }
     };
-    const ONLINE_REAL_VOICES = {
-      fr: { male: ["Mathieu"], female: ["Lea", "Celine"] },
-      de: { male: ["Hans"], female: ["Vicki", "Marlene"] },
-      it: { male: ["Giorgio"], female: ["Bianca", "Carla"] },
-      es: { male: ["Enrique"], female: ["Lucia", "Conchita"] },
-      ja: { male: ["Takumi"], female: ["Mizuki"] }
-    };
     const ELOQUENCE_MALE_HINTS = ["eddy", "reed", "rocko", "grandpa"];
     const ELOQUENCE_FEMALE_HINTS = ["shelley", "sandy", "flo", "grandma"];
     const MALE_VOICE_HINTS = [
@@ -4095,11 +4086,8 @@
           errorBank: state.errorBank,
           darkMode: state.darkMode,
           soundEnabled: state.soundEnabled,
-          voicePrefs: state.voicePrefs,
           radioOn: state.radioOn,
-          voiceEngine: state.voiceEngine,
           ttsSpeed: state.ttsSpeed,
-          edgeTtsUrl: state.edgeTtsUrl,
           bankLevels: state.bankLevels,
           qbankLevel: state.qbankLevel,
           qbankDailyGoal: state.qbankDailyGoal,
@@ -4396,12 +4384,11 @@
       }
     }
 
-    function stopAllTTS(keepSynthesis = false) {
+    function stopAllTTS() {
       radio.release();
       delivery = null;
       speakSessionToken += 1;
       cancelAttempt?.();
-      if (keepSynthesis !== true) studio.cancel();
       if (ttsDialogueTimer) { clearTimeout(ttsDialogueTimer); ttsDialogueTimer = null; }
 
       ttsResumeFn = null;
@@ -4418,119 +4405,18 @@
       syncTTSPauseUI();
     }
 
-    window.addEventListener("pagehide", stopAllTTS);
     document.addEventListener("visibilitychange", () => { if (document.hidden) stopAllTTS(); });
-
-    const EDGE_TTS_VOICES = {
-      fr: {
-        male: ["fr-FR-HenriNeural", "fr-FR-RemyMultilingualNeural"],
-        female: ["fr-FR-DeniseNeural", "fr-FR-VivienneMultilingualNeural"]
-      },
-      de: {
-        male: ["de-DE-ConradNeural", "de-DE-KillianNeural"],
-        female: ["de-DE-KatjaNeural", "de-DE-AmalaNeural"]
-      },
-      it: {
-        male: ["it-IT-DiegoNeural", "it-IT-GiuseppeMultilingualNeural"],
-        female: ["it-IT-ElsaNeural", "it-IT-IsabellaNeural"]
-      },
-      es: {
-        male: ["es-ES-AlvaroNeural", "es-MX-JorgeNeural"],
-        female: ["es-ES-ElviraNeural", "es-MX-DaliaNeural"]
-      },
-      ja: {
-        male: ["ja-JP-KeitaNeural", "ja-JP-DaichiNeural"],
-        female: ["ja-JP-NanamiNeural", "ja-JP-MayuNeural"]
-      }
-    };
-    const edgeAudioBlobCache = new Map();
-
-    let edgeRetryAt = 0;
-
-    const DEFAULT_EDGE_TTS_URL = "https://hehuatts.louiszhuo37.workers.dev";
-    function getEdgeTtsBaseUrl() {
-      const raw = (state.edgeTtsUrl || window.LOTUS_EDGE_TTS_URL || DEFAULT_EDGE_TTS_URL).trim();
-      return raw ? raw.replace(/\/+$/, "").replace(/\/tts$/i, "") : "";
-    }
-
-    function getEdgeVoiceName(langCode, gender, slotIdx = 0) {
-      const cfg = EDGE_TTS_VOICES[langCode] || EDGE_TTS_VOICES.fr;
-      if (gender === "male") return cfg.male[slotIdx % cfg.male.length];
-      return cfg.female[slotIdx % cfg.female.length];
-    }
-
-    function canUseEdgeTTS() {
-      return ["edge","smart"].includes(state.voiceEngine) && Boolean(getEdgeTtsBaseUrl());
-    }
 
     function getTargetPlaybackSpeed(langCode, gender, slow, style=delivery) {
       const userBase = Math.max(0.8, Math.min(1.35, Number(state.ttsSpeed) || 1.0));
       return Number((userBase * (slow ? 0.78 : 1) * (style?.pace || 1)).toFixed(2));
     }
 
-    const edgePending = new Map();
-    const edgeFailures = new Map();
-    function fetchEdgeAudioUrl(text,voice,targetMult) {
-      const key = JSON.stringify([getEdgeTtsBaseUrl(),text,voice,targetMult]);
-      if (!edgePending.has(key)) edgePending.set(key,downloadEdge(text,voice,targetMult).finally(()=>edgePending.delete(key)));
-      return edgePending.get(key);
-    }
-    async function downloadEdge(text,voice,targetMult) {
-      const base = getEdgeTtsBaseUrl();
-      const pct = Math.round((targetMult - 1.0) * 100);
-      const rate = (pct >= 0 ? "+" : "") + pct + "%";
-      const key = `${base}|${voice}|${rate}|${text}`;
-      if (edgeAudioBlobCache.has(key)) return edgeAudioBlobCache.get(key);
-      const endpoint = `${base}/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voice)}&rate=${encodeURIComponent(rate)}`;
-      const saved = await readClip(endpoint);
-      if (saved) return rememberEdgeClip(key,saved);
-      if (Date.now() < (edgeFailures.get(key)||0)) throw new Error("Clip temporarily unavailable");
-      if (Date.now() < edgeRetryAt) throw new Error("Edge temporarily unavailable");
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 4000);
-      try {
-        const res = await fetch(endpoint, { signal: ctrl.signal });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const blob = await res.blob();
-        clearTimeout(timer);
-        if (!blob || blob.size < 100) throw new Error("Empty audio");
-        if (/^(text|application\/json)/i.test(blob.type)) throw new Error("Invalid audio");
-        if (base === getEdgeTtsBaseUrl()) edgeRetryAt = 0;
-        saveClip(endpoint,blob);
-        return rememberEdgeClip(key,blob);
-      } catch (e) {
-        clearTimeout(timer);
-        if (edgeFailures.size >= 32) edgeFailures.delete(edgeFailures.keys().next().value);
-        edgeFailures.set(key, Date.now()+5000);
-        if (base === getEdgeTtsBaseUrl() && [...edgeFailures.values()].filter(t=>t>Date.now()).length >= 3) {
-          edgeRetryAt = Date.now()+10000;
-        }
-        throw e;
-      }
-    }
-
-    function rememberEdgeClip(key,blob) {
-        const objUrl = URL.createObjectURL(blob);
-        if (edgeAudioBlobCache.size > 140) {
-          const firstKey = edgeAudioBlobCache.keys().next().value;
-          try { URL.revokeObjectURL(edgeAudioBlobCache.get(firstKey)); } catch (_) {}
-          edgeAudioBlobCache.delete(firstKey);
-        }
-        edgeAudioBlobCache.set(key, objUrl);
-        return objUrl;
-    }
-
-    function getOnlineRealVoiceName(langCode, gender, slotIdx = 0) {
-      const cfg = ONLINE_REAL_VOICES[langCode] || ONLINE_REAL_VOICES.fr;
-      if (gender === "male") return cfg.male[slotIdx % cfg.male.length];
-      return cfg.female[slotIdx % cfg.female.length];
-    }
-
     function speakText(text, langCode, slow = false, gender = null, onDone = null, slotIdx = 0, style = null) {
       const cleaned = cleanTextForTTS(text, langCode);
       if (!cleaned) { if (onDone) onDone(); return; }
       enforceMediaAudioSession();
-      stopAllTTS(state.voiceEngine === "studio");
+      stopAllTTS();
       startDelivery(style);
 
       const myToken = speakSessionToken;
@@ -4538,14 +4424,14 @@
       ttsPaused = false;
       syncTTSPauseUI();
       const finishSingle = () => { markTTSFinished(myToken); if (onDone) onDone(); };
-      const ahead = studyLookahead(langCode);
-      playSpeech(cleaned,langCode,slow,gender,finishSingle,slotIdx,myToken,ahead.lines,ahead.cast,ahead.start);
+      playSpeech(cleaned,langCode,slow,gender,finishSingle,slotIdx,myToken);
     }
 
     // Keep turn changes shorter than the pauses used for shadowing.
     function playDialogueSequence(segments, langCode, cast, slow = false, onActiveIndex = null) {
       enforceMediaAudioSession();
-      stopAllTTS(state.voiceEngine === "studio");
+      stopAllTTS();
+      if (state.session?.kind!=="broadcast") unitAudio.dialogue(segments,langCode,cast);
       const seqToken = speakSessionToken;
       ttsPlaying = true;
       ttsPaused = false;
@@ -4584,7 +4470,7 @@
         };
         if (!cleaned) { proceed(); return; }
         const slotIdx = profile.slotIdx || 0;
-        playSpeech(cleaned,langCode,slow,profile.gender,proceed,slotIdx,seqToken,segments,cast,idx+1);
+        playSpeech(cleaned,langCode,slow,profile.gender,proceed,slotIdx,seqToken);
       };
       playNext(0);
     }
@@ -5162,6 +5048,7 @@
       main.querySelector("#continue-path").onclick = () => {
         if (state.unfinished[lang]) {
           state.session = state.unfinished[lang];
+          unitAudio.session(state.session);
           document.getElementById("exercise-overlay").classList.remove("hidden");
           return renderQueueSession();
         }
@@ -5411,6 +5298,7 @@
 
       // Hub view: 3 serene sections (no colorful statistics)
       if (state.fcSection === "hub") {
+        unitAudio.end();
         main.innerHTML = `
           <div class="space-y-3">
             <button id="back-study" class="text-sm accent-text font-semibold">← 返回课程</button>
@@ -5473,6 +5361,7 @@
       const deck = state.fcDeck || [];
 
       if (!deck.length || state.fcIndex >= deck.length) {
+        unitAudio.end();
         main.innerHTML = `
           <div class="space-y-3">
             <button type="button" id="fc-back-hub" class="text-xs font-medium flex items-center gap-1" style="color:var(--muted)">← 返回词卡板块</button>
@@ -5493,6 +5382,7 @@
         return;
       }
 
+      unitAudio.deck(deck,state.selectedLang);
       // Mode 3: Swipeable Cloze (Single sentence & Dialogue)
       if (state.fcSection === "cloze") {
         const item = deck[state.fcIndex];
@@ -6064,6 +5954,7 @@
         selected: "",
         typed: ""
       };
+      unitAudio.session(state.session);
       document.getElementById("exercise-overlay").classList.remove("hidden");
       renderQBankSession();
     }
@@ -6074,6 +5965,7 @@
       const container = document.getElementById("exercise-container");
 
       if (s.idx >= s.items.length) {
+        unitAudio.end();
         const acc = Math.round((s.correct / Math.max(1, s.items.length)) * 100);
         const bLang = s.lang || activeBankLang(); const st = getQBankStats(s.level, bLang);
         const goal = Math.max(1, Number(state.qbankDailyGoal) || 20);
@@ -6109,7 +6001,7 @@
 
       const q = s.items[s.idx];
       const pct = Math.round((s.idx / s.items.length) * 100);
-      const readSentence = /_{2,}/.test(q.prompt) ? q.prompt.replace(/_{2,}/g, q.answer) : q.answer;
+      const readSentence = questionSpeech(q);
 
       container.innerHTML = `
         <div class="px-4 pt-3 pb-2.5 flex items-center gap-3 shrink-0" style="border-bottom:1px solid var(--border);">
@@ -6552,6 +6444,7 @@
         pqTyped: "",
         pqSkipped: false
       };
+      unitAudio.session(state.session);
       document.getElementById("exercise-overlay").classList.remove("hidden");
       renderVBankSession();
     }
@@ -6606,6 +6499,7 @@
         pqTyped: "",
         pqSkipped: false
       };
+      unitAudio.session(state.session);
       document.getElementById("exercise-overlay").classList.remove("hidden");
       renderVBankSession();
     }
@@ -6618,6 +6512,7 @@
 
       // Phase 3: Done Summary
       if (s.phase === "done" || (s.phase === "review_quiz" && s.idx >= s.items.length)) {
+        unitAudio.end();
         const st = getVBankStats(s.level, bLang);
         const goal = Math.max(1, Number(state.vbankDailyGoal) || 20);
         const reached = st.todayDone >= goal;
@@ -6994,7 +6889,7 @@
           <div class="card overflow-hidden divide-y" style="border-color:var(--border);">
             <button type="button" id="set-voice-gender" class="w-full px-4 py-3.5 flex items-center justify-between text-left" style="border-color:var(--border);">
               <div class="text-sm font-semibold">语音设置</div>
-              <span class="text-xs font-semibold accent-text">${voiceLabels[state.voiceEngine]} · ${state.ttsSpeed}×</span>
+              <span class="text-xs font-semibold accent-text">云端录音 · ${state.ttsSpeed}×</span>
             </button>
 
             <button type="button" id="set-toggle-sound" class="w-full px-4 py-3.5 flex items-center justify-between text-left" style="border-color:var(--border);">
@@ -7179,78 +7074,21 @@
     // =========================================================================
     // Bottom Sheets (All Explanations & Extensions are Click-to-Expand)
     // =========================================================================
-    function closeSheet() { hideTokenGlossPopover(); stopAllTTS(); document.getElementById("sheet-root").innerHTML = ""; }
+    function closeSheet(keepAudio = false) { if (!state.session && keepAudio !== true) unitAudio.end(); hideTokenGlossPopover(); stopAllTTS(); document.getElementById("sheet-root").innerHTML = ""; }
 
     function openVoiceGenderSheet(targetLang) {
       const lang = VOICE_LANG_META[targetLang] ? targetLang : (VOICE_LANG_META[state.selectedLang] ? state.selectedLang : "fr");
       const meta = VOICE_LANG_META[lang];
-      const pair = resolveGenderVoicePair(lang);
-      const opts = (selectedVoice) => pair.all.map(v =>
-        `<option value="${escapeHtml(v.voiceURI)}" ${selectedVoice && v.voiceURI === selectedVoice.voiceURI ? "selected" : ""}>${escapeHtml(v.name)} (${escapeHtml(v.lang)})</option>`
-      ).join("");
-
-      const mode = state.voiceEngine;
       openSheet("语音设置", `
         <div class="space-y-3 text-sm">
           <div class="card p-3 space-y-2">
-            <strong>${meta.name} · ${voiceLabels[mode]}</strong>
+            <strong>${meta.name} · 云端录音</strong>
             <div data-voice-status class="text-xs accent-text">${escapeHtml(lastSource ? "上次播放 · "+lastSource : "尚未播放")}</div>
-            <p class="text-xs">初次见面使用内置示范。播放时显示实际音源，角色自动分配音色。</p>
+            <p class="text-xs">进入单元自动缓存录音，完成或退出后释放。无需下载语音模型。</p>
             <button id="vg-test-duet" class="w-full accent-bg rounded-xl py-2">试听双人对话</button>
           </div>
           <div class="flex gap-2 items-center">语速 ${[0.8,1,1.15,1.3].map(sp=>`<button data-vg-speed="${sp}" class="flex-1 rounded-xl py-2 ${sp===state.ttsSpeed?'accent-bg':'card-sub'}">${sp}×</button>`).join('')}</div>
-          <label class="block">首选语音
-            <select id="vg-mode" class="w-full card-sub p-3 mt-2">${Object.entries(voiceLabels).map(([id,label])=>`<option value="${id}" ${mode===id?'selected':''}>${label}</option>`).join('')}</select>
-          </label>
-          <p id="model-status" class="text-xs">${mode==='studio'?studio.status():mode==='native'?'使用设备提供的语音，请先安装对应语言。':'在线合成会发送朗读文本。加载失败时自动尝试备用音源。'}</p>
-          ${mode==='studio'?'<a class="text-xs accent-text" href="./vendor/MODEL-LICENSE.txt" target="_blank">模型许可</a>':''}
-          <details class="card p-3 text-xs space-y-2"><summary>高级设置 · 本机音色与云端地址</summary>
-            ${pair.all.length ? `男声<select class="w-full card-sub p-2" id="vg-male-sel">${opts(pair.male)}</select>
-            女声<select class="w-full card-sub p-2" id="vg-female-sel">${opts(pair.female)}</select>`:'未检测到本机音色'}
-            <div>Edge 服务地址</div><input class="card-sub w-full p-2" id="vg-edge-url" value="${escapeHtml(getEdgeTtsBaseUrl())}">
-            <button id="vg-edge-save" class="accent-text py-2">保存地址并使用自动模式</button>
-          </details>
         </div>`);
-      document.getElementById("vg-mode").onchange = e => {
-        stopAllTTS();
-        if (e.target.value === "studio" && !studio.ready() && !confirm("Supertonic 3 首次加载约 290 MB，建议使用 Wi-Fi。加载期间会使用备用语音，可能将文本发送到在线服务。现在加载吗？")) {
-          e.target.value = mode;
-          return;
-        }
-        state.voiceEngine = e.target.value;
-        if (state.voiceEngine === "studio") studio.warm();
-        saveState();
-        renderAll();
-        openVoiceGenderSheet(lang);
-      };
-      const edgeSaveBtn = document.getElementById("vg-edge-save");
-      if (edgeSaveBtn) edgeSaveBtn.addEventListener("click", () => {
-        SoundFX.tap();
-        const inp = document.getElementById("vg-edge-url");
-        state.edgeTtsUrl = (inp ? inp.value : "").trim().replace(/\/+$/, "").replace(/\/tts$/i, "");
-        edgeRetryAt = 0;
-        edgeFailures.clear();
-        stopAllTTS();
-        state.voiceEngine = "edge";
-        saveState();
-        renderAll();
-        showToast(state.edgeTtsUrl ? "已保存 Edge-TTS 地址" : "已清空地址，将使用自动回退");
-        openVoiceGenderSheet(lang);
-      });
-      const mSel = document.getElementById("vg-male-sel");
-      const fSel = document.getElementById("vg-female-sel");
-      if (mSel) mSel.addEventListener("change", () => {
-        if (!state.voicePrefs[lang]) state.voicePrefs[lang] = {};
-        state.voicePrefs[lang].male = mSel.value;
-        saveState();
-        renderAll();
-      });
-      if (fSel) fSel.addEventListener("change", () => {
-        if (!state.voicePrefs[lang]) state.voicePrefs[lang] = {};
-        state.voicePrefs[lang].female = fSel.value;
-        saveState();
-        renderAll();
-      });
       document.querySelectorAll("[data-vg-speed]").forEach(btn => btn.addEventListener("click", () => {
         SoundFX.tap();
         stopAllTTS();
@@ -7935,6 +7773,7 @@
         startImmersionSession(u, lang, progKey);
         return;
       }
+      unitAudio.unit(lang,u);
       const lessons = u.micro_lessons || [];
       const unitVocabs = (u.vocabulary || []).map(v => normalizeVocabItem(v, lang, u));
       const scores = state.unitProgress[progKey]?.lessonScores || {};
@@ -7948,7 +7787,7 @@
               ${firstConversation(lang).map(line => `<div class="mt-1">${line.speaker} · ${line[lang]}<br><small>${line.zh}</small></div>`).join("")}` : ""}
           </div>
           ${uid === 1 ? soundLesson(lang) : ""}
-          <button id="studio-setup" class="text-xs accent-text py-2">语音 · ${voiceLabels[state.voiceEngine]} · ${state.ttsSpeed}×</button>
+          <button id="speed-setup" class="text-xs accent-text py-2">语音 · 云端录音 · ${state.ttsSpeed}×</button>
           ${lessons.map(l => `
             <button type="button" data-launch-ml="${l.lesson_index}" class="card ${l === recommended ? "lesson-next" : ""} w-full p-3.5 text-left flex items-center justify-between gap-3">
               <div class="space-y-0.5 min-w-0">
@@ -7975,7 +7814,7 @@
       body.querySelectorAll("[data-sound]").forEach(btn => btn.onclick = () => speakText(btn.dataset.sound, lang));
       body.querySelectorAll("[data-example]").forEach(btn => btn.onclick = () =>
         speakText(examples[Number(btn.dataset.example)].exampleSentence, lang));
-      body.querySelector("#studio-setup")?.addEventListener("click", () => {
+      body.querySelector("#speed-setup")?.addEventListener("click", () => {
         closeSheet();
         openVoiceGenderSheet(lang);
       });
@@ -7988,7 +7827,7 @@
           SoundFX.tap();
           const l = lessons.find(x => x.lesson_index === Number(btn.dataset.launchMl));
           if (!l) return;
-          closeSheet();
+          closeSheet(true);
           startQueueSession({
             title: `Unit ${String(u.unit_id).padStart(3, "0")} · L${l.lesson_index}`,
             subtitle: l.title,
@@ -8006,7 +7845,7 @@
 
       document.getElementById("launch-all-ml").addEventListener("click", () => {
         SoundFX.tap();
-        closeSheet();
+        closeSheet(true);
         const combined = scaffoldUnitExercises(lessons.flatMap(l => (l.exercises || []).map(ex => ({ ...ex, _cefr: u.cefr_level, _lang: lang, _lessonTip: l.grammar_tip }))), unitVocabs, lang, u.cefr_level);
         startQueueSession({
           title: `Unit ${String(u.unit_id).padStart(3, "0")}`,
@@ -8387,9 +8226,9 @@
         blindMode: !["Pre-A1","N5","A1"].includes(u.cefr_level), showZh: false,
         cast, activeSegIdx: -1
       };
+      unitAudio.session(state.session);
       document.getElementById("exercise-overlay").classList.remove("hidden");
       renderImmersionView();
-      primeScene();
     }
 
     function renderImmersionView() {
@@ -8528,9 +8367,9 @@
         showZh: false,
         activeParaIdx: -1
       };
+      unitAudio.session(state.session);
       document.getElementById("exercise-overlay").classList.remove("hidden");
       renderReadingView();
-      primeScene();
     }
 
     function renderReadingView() {
@@ -8660,6 +8499,7 @@
         showZh: false,
         activeSegIdx: -1
       };
+      unitAudio.session(state.session);
       document.getElementById("exercise-overlay").classList.remove("hidden");
       renderBroadcastView();
       state.session.recordingReady = radioLibrary.prepare(state.session);
@@ -8692,7 +8532,6 @@
 
           <div class="flex items-center justify-between gap-2 text-xs">
             <span id="bc-source" style="color:var(--muted)">正在查找录音</span>
-            <button id="bc-download" class="accent-text font-semibold py-2" hidden>缓存整篇</button>
           </div>
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <div class="flex items-center gap-1.5">
@@ -8738,7 +8577,6 @@
       const seqSegs = s.segs.map(seg => ({ speaker: seg.speaker, gender: seg.gender, [s.lang]: seg.text }));
 
       radioLibrary.status(s,s.recordingStatus || '正在查找录音');
-      document.getElementById("bc-download").onclick = () => radioLibrary.download(s);
       document.getElementById("bc-close").addEventListener("click", closeExerciseSession);
       document.getElementById("bc-play-all").addEventListener("click", () => {
         playDialogueSequence(seqSegs, s.lang, s.cast, false, idx => { s.activeSegIdx = idx; updateSegmentActiveHighlight("bc", idx); });
@@ -8850,6 +8688,7 @@
         isCorrect: false
       };
       if (cfg.unitId && cfg.progressKey) state.unfinished[cfg.lang] = state.session;
+      unitAudio.session(state.session);
       document.getElementById("exercise-overlay").classList.remove("hidden");
       renderQueueSession();
     }
@@ -8873,6 +8712,7 @@
       hideTokenGlossPopover();
       stopRecordingIfAny();
       stopAllTTS();
+      unitAudio.end();
       state.session = null;
       document.getElementById("exercise-overlay").classList.add("hidden");
       renderAll();
@@ -8997,6 +8837,7 @@
       const pct = Math.min(100, Math.round(((s.finished ? total : s.index) / Math.max(1, total)) * 100));
 
       if (s.finished) {
+        unitAudio.end();
         const acc = Math.round((s.firstTryCorrect / Math.max(1, s.initialTotal)) * 100);
         const prefix = getStructuredMetaForLang(s.lang)?.keyPrefix;
         const path = s.unitId ? studyPath(getAllDetailedUnits(s.lang),s.lang) : [];
@@ -9328,11 +9169,11 @@
       }
     }
 
-    document.getElementById("tab-path").addEventListener("click", () => { SoundFX.tap(); stopAllTTS(); state.activeTab = "path"; renderAll(); });
-    document.getElementById("tab-qbank").addEventListener("click", () => { SoundFX.tap(); stopAllTTS(); state.activeTab = "qbank"; renderAll(); });
-    document.getElementById("tab-vbank").addEventListener("click", () => { SoundFX.tap(); stopAllTTS(); state.activeTab = "vbank"; renderAll(); });
-    document.getElementById("tab-errors").addEventListener("click", () => { SoundFX.tap(); stopAllTTS(); state.activeTab = "errors"; renderAll(); });
-    document.getElementById("tab-settings").addEventListener("click", () => { SoundFX.tap(); stopAllTTS(); state.activeTab = "settings"; renderAll(); });
+    document.getElementById("tab-path").addEventListener("click", () => { SoundFX.tap(); stopAllTTS(); unitAudio.end(); state.activeTab = "path"; renderAll(); });
+    document.getElementById("tab-qbank").addEventListener("click", () => { SoundFX.tap(); stopAllTTS(); unitAudio.end(); state.activeTab = "qbank"; renderAll(); });
+    document.getElementById("tab-vbank").addEventListener("click", () => { SoundFX.tap(); stopAllTTS(); unitAudio.end(); state.activeTab = "vbank"; renderAll(); });
+    document.getElementById("tab-errors").addEventListener("click", () => { SoundFX.tap(); stopAllTTS(); unitAudio.end(); state.activeTab = "errors"; renderAll(); });
+    document.getElementById("tab-settings").addEventListener("click", () => { SoundFX.tap(); stopAllTTS(); unitAudio.end(); state.activeTab = "settings"; renderAll(); });
     document.getElementById("tts-float-toggle").addEventListener("click", () => { SoundFX.tap(); togglePauseTTS(); });
     document.getElementById("tts-float-stop").addEventListener("click", () => {
       SoundFX.tap();
@@ -9350,14 +9191,6 @@
       showToast(state.soundEnabled ? "已开启按键音效" : "已静音");
     });
 
-    if (state.voiceEngine === "studio") studio.warm();
-    if (canUseEdgeTTS()) {
-      const link = document.createElement("link");
-      link.rel = "preconnect";
-      link.href = getEdgeTtsBaseUrl();
-      link.crossOrigin = "anonymous";
-      document.head.append(link);
-    }
     window.speechSynthesis?.getVoices();
     renderAll();
     hydrateBuiltinCoursesAsync().then(() => CourseDB.loadAll()).then(() => renderAll());

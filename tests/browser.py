@@ -17,10 +17,10 @@ def check(page):
         .map(entry => /(_qbank|de_800|it_880|ja_800|es_800)\\.js/.test(entry.name))"""))
     page.click('#tab-settings')
     page.click('#set-voice-gender')
-    assert page.input_value('#vg-mode') == 'edge'
-    page.select_option('#vg-mode','native')
-    assert page.input_value('#vg-mode') == 'native'
-    page.select_option('#vg-mode','edge')
+    assert not page.locator('#vg-mode').count()
+    page.click('[data-vg-speed="1.15"]')
+    assert page.evaluate("state.ttsSpeed===1.15")
+    page.route('**/say-v1-*/**',lambda r:r.fulfill(path='audio/fr0.mp3',content_type='audio/mpeg',headers={'Access-Control-Allow-Origin':'*'}))
     page.click('#sheet-close-btn')
     page.click('#tab-path')
     page.click('#continue-path')
@@ -31,39 +31,27 @@ def check(page):
         window.originalPlay = original;
         let blocked = false;
         HTMLMediaElement.prototype.play = function() {
-            if (this.src.endsWith('fr1.mp3') && !blocked) {
+            if (turns.length===1 && !blocked) {
                 blocked = true;
                 return Promise.reject(new DOMException('Gesture required','NotAllowedError'));
             }
-            if (this.src.includes('/audio/fr')) {
-                this.addEventListener('ended', () => turns.push(this.src.slice(-7)), {once:true});
+            if (this.src.startsWith('blob:')) {
+                this.addEventListener('ended', () => turns.push(lastSource), {once:true});
             }
             return original.call(this);
         };
     }""")
     page.click('#meet')
     page.wait_for_function('ttsPaused')
-    assert page.evaluate('turns') == ['fr0.mp3']
+    assert page.evaluate('turns') == ['内置示范']
     page.click('#tts-float-toggle')
     page.wait_for_function('!ttsPlaying')
-    assert page.evaluate('turns') == ['fr0.mp3','fr1.mp3','fr2.mp3','fr3.mp3']
+    assert page.evaluate('turns') == ['内置示范']*4
     page.evaluate('() => { HTMLMediaElement.prototype.play = originalPlay; }')
     page.click('#sheet-close-btn')
-    # Failed second cloud clip must retry only that turn via the backup.
-    page.route('**/tts?**', lambda r: r.fulfill(status=503) if 'second' in r.request.url
-               else r.fulfill(path='audio/fr0.mp3', content_type='audio/mpeg',headers={'Access-Control-Allow-Origin':'*'}))
-    page.route('**/kappa/v2/speech?**',lambda r: r.fulfill(path='audio/fr1.mp3',content_type='audio/mpeg'))
-    page.evaluate("""() => {
-        window.steps = [];
-        playDialogueSequence([{speaker:'A',fr:'first'},{speaker:'B',fr:'second'}],
-            'fr',{A:{gender:'male'},B:{gender:'female'}},false,i=>steps.push(i));
-    }""")
-    page.wait_for_function('!ttsPlaying')
-    assert page.evaluate('steps') == [0,1,-1]
-    assert page.evaluate("lastSource.startsWith('在线') || lastSource.startsWith('系统')")
-    before = page.evaluate('edgeAudioBlobCache.size')
+    assert page.evaluate('unitAudio.count===0')
     page.evaluate("openStructuredStartSheet('fr',4)")
-    page.wait_for_function('n => edgeAudioBlobCache.size >= n + 3', arg=before)
+    page.wait_for_function('unitAudio.count>=3')
     assert not page.evaluate('ttsPlaying')
     phrase = page.locator("[data-imm-card] [data-gloss-tok=\"s'il vous plaît\"]")
     assert phrase.count() == 2
@@ -90,10 +78,12 @@ def check(page):
     snapshot = '[state.session.index,state.session.checked,state.session.selectedOption,state.session.queue,state.session.firstTryCorrect]'
     before = page.evaluate(snapshot)
     page.click('#ex-close-btn')
+    assert page.evaluate('unitAudio.count===0')
     page.reload()
     page.click('#continue-path')
     assert before[1] and page.evaluate(snapshot) == before
     page.click('#ex-close-btn')
+    assert page.evaluate('unitAudio.count===0')
     page.route('**/de_800.js', lambda route: route.abort())
     page.click('[data-lang="de"]')
     page.wait_for_selector('text=重试')

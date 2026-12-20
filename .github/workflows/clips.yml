@@ -7,7 +7,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: lotus-say-others
+  group: lotus-say-v1
   cancel-in-progress: false
 jobs:
   render:
@@ -16,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lang: [ja, de, it, es]
-        shard: [0, 1, 2, 3]
+        lang: [fr]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     env:
       SUPERTONIC_MODEL_REVISION: 3cadd1ee6394adea1bd021217a0e650ede09a323
       BRANCH: say-v1-${{ matrix.lang }}-${{ matrix.shard }}

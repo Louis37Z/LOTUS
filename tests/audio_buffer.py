@@ -1,4 +1,4 @@
-"""Measure gaps with real MP3 playback and a repeatable slow local TTS server."""
+"""Measure gaps with real MP3 playback and a repeatable slow local recording server."""
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from time import sleep
@@ -13,7 +13,7 @@ class Handler(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path.startswith('/tts?'):
+        if self.path.startswith('/clips/'):
             requests.append(self.path)
             sleep(1.8)
             self.path = '/audio/fr3.mp3'
@@ -23,7 +23,8 @@ class Handler(SimpleHTTPRequestHandler):
 def play(page):
     page.wait_for_selector('#continue-path')
     return page.evaluate("""() => new Promise(resolve => {
-        state.edgeTtsUrl = location.origin;
+        const fetchClip = window.fetch.bind(window);
+        window.fetch = (url,options) => fetchClip(String(url).includes('/say-v1-') ? '/clips/'+url.split('/').pop() : url,options);
         const gaps = [];
         let end = 0;
         const original = HTMLMediaElement.prototype.play;
@@ -52,7 +53,8 @@ if __name__ == '__main__':
         gaps = play(page)
         print('Gaps (ms)',gaps,'requests',len(requests),flush=True)
         assert len(gaps)==5 and max(gaps)<800 and len(requests)==6
-        page.reload()
         assert len(play(page))==5 and len(requests)==6
+        page.reload()
+        assert len(play(page))==5 and len(requests)==12
         browser.close()
         server.shutdown()

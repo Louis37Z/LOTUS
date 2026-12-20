@@ -21,16 +21,19 @@ for r in items[start:start+300]:
                   auto_download=len(sys.argv)==3,intra_op_num_threads=2)
         voices = {v:tts.get_voice_style(v) for v in ('F1','F2','M1','M2')}
     text = r['text'].replace('„','"').replace('‚',"'")
-    for term,kana in [('螺鈿','らでん'),('訓詁学','くんこがく'),('佚書','いつしょ'),('頽廃','たいはい'),
+    for term,kana in [('一喝','いっかつ'),('螺鈿','らでん'),('訓詁学','くんこがく'),('佚書','いつしょ'),('頽廃','たいはい'),
                       ('巨擘','きょはく'),('慫慂','しょうよう'),('濫觴','らんしょう'),
                       ('剴切','がいせつ'),('嫋やか','たおやか'),('睥睨','へいげい'),
                       ('繙く','ひもとく'),('余韻嫋々','よいんじょうじょう'),('春風駘蕩','しゅんぷうたいとう')]:
         text = text.replace(term,kana)
     try:
-        np.random.seed(int(key[:8],16))
-        wav,_ = tts.synthesize(text,voice_style=voices[r['voice']],lang=r['lang'],
-                               speed=1.0,total_steps=5,max_chunk_length=95 if r['lang']=='ja' else 210)
-        if not np.isfinite(wav).all() or np.max(np.abs(wav)) < .001:
+        for attempt in range(3):
+            np.random.seed((int(key[:8],16)+attempt) % 2**32)
+            wav,_ = tts.synthesize(text,voice_style=voices[r['voice']],lang=r['lang'],
+                                   speed=1.0,total_steps=5,max_chunk_length=95 if r['lang']=='ja' else 210)
+            if wav.size and np.isfinite(wav).all() and np.max(np.abs(wav)) >= .001:
+                break
+        else:
             raise ValueError('Invalid waveform')
         enc = lameenc.Encoder()
         enc.set_channels(1)

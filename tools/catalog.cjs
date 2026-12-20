@@ -9,6 +9,10 @@ function part(source,start,end) {
 }
 vm.runInNewContext([
   fs.readFileSync('clips.js','utf8'),
+  fs.readFileSync('gloss.js','utf8'),
+  part(page,'let _vbankWordIndex','function findCrossLingForWord'),
+  part(fs.readFileSync('learning.js','utf8'),'const introductions','function firstConversation')+'this.intro=introductions;',
+  'this.expressions=spokenExpressions;this.index=()=>{ensureVBankIndexes();return [_vbankWordIndex,glossPrefixes]};',
   part(page,'const FEMALE_SPEAKERS','// Ordered by quality'),
   part(page,'function inferSpeakerGender','const CourseDB'),
   part(page,'function cleanTextForTTS','function splitTTSChunks'),
@@ -26,7 +30,13 @@ for(const lang of process.argv.slice(2)) {
   require('../data/'+lang+'_vbank');
   const prefix="LOTUS_BUILTIN_"+(lang==="fr"?"":lang.toUpperCase()+"_");
   const table=new Map();
+  const units=window['LOTUS_BUILTIN_'+lang.toUpperCase()].units;
+  ctx.state={customUnitsByLang:{[lang]:units},vbankByLang:{[lang]:window[prefix+'VBANK']}};
+  ctx.getLevelsForLang=l=>Object.keys(ctx.state.vbankByLang[l]?.by_level||{});
+  const [dictionary,prefixes]=ctx.index();
+  const sentences=new Set(ctx.intro[lang]);
   function add(raw,profile={}) {
+    if (raw) sentences.add(raw);
     const text=ctx.cleanTextForTTS(raw,lang);
     if(!text) return;
     const {key,voice,shard}=ctx.clipId(lang,text,profile.gender,profile.slotIdx);
@@ -64,6 +74,14 @@ for(const lang of process.argv.slice(2)) {
     add(ctx.samples[lang].sampleM,{gender:'male',slotIdx});
     add(ctx.samples[lang].sampleF,{gender:'female',slotIdx});
   }
-  console.error(lang,table.size);
+  const base=table.size;
+  for(const b of window.LOTUS_BUILTIN_QBMEDIA[lang].broadcasts)
+    for(const segment of b.segments) sentences.add(segment.text);
+  for(const term of Object.keys(ctx.expressions[lang])) add(term);
+  for(const sentence of [...sentences]) {
+    for(const {text,clickable} of ctx.segmentGloss(String(sentence),lang,dictionary[lang],prefixes[lang]))
+      if(clickable) add(text);
+  }
+  console.error(lang,base,table.size);
   for(const entry of table.values()) console.log(JSON.stringify(entry));
 }

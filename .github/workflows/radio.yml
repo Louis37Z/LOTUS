@@ -37,6 +37,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git ls-remote --exit-code --heads origin "$BRANCH"; then
             git fetch --depth=1 origin "$BRANCH"
+            git read-tree FETCH_HEAD
             git restore --source FETCH_HEAD --staged --worktree -- library
             parent=$(git rev-parse FETCH_HEAD)
           else

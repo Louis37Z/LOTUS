@@ -58,6 +58,7 @@ const radioLibrary = (() => {
       if (s!==state.session) return false;
       s.recordings=entries;
       entries.forEach((_,i)=>unitAudio.schedule(urlFor(s,i),()=>clip(s,i)));
+      unitAudio.terms(s.segs.map(line=>line.text),s.lang);
       return true;
     } catch {
       status(s,'录音加载失败 · 请点继续重试');

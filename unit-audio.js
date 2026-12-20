@@ -2,13 +2,21 @@
 const unitAudio = (() => {
   let owner, controller = new AbortController();
   const files = new Map(), queue = [], planned = new Set();
-  let workers = 0;
+  let workers = 0, completed = 0, errors = 0;
+  function refresh() {
+    if (typeof document==='undefined') return;
+    const node=document.querySelector('[data-unit-audio]');
+    if (!node || !planned.size) return;
+    node.textContent = completed===planned.size
+      ? (errors?'部分录音未就绪，点击播放时重试':'本单元录音已就绪 · 退出后自动释放')
+      : '正在缓存本单元录音 '+(completed-errors)+'/'+planned.size;
+  }
   function end() {
     controller.abort();
     controller = new AbortController();
     files.clear();
     planned.clear();
-    queue.length = workers = 0;
+    queue.length = workers = completed = errors = 0;
     owner = null;
   }
   function begin(key) {
@@ -46,8 +54,8 @@ const unitAudio = (() => {
     while (queue.length && workers<4) {
       const task=queue.shift();
       workers++;
-      task().catch(()=>{}).finally(()=>{
-        if (!signal.aborted) { workers--; pump(); }
+      task().catch(()=>{ if (!signal.aborted) errors++; }).finally(()=>{
+        if (!signal.aborted) { workers--; completed++; refresh(); pump(); }
       });
     }
   }
@@ -71,6 +79,21 @@ const unitAudio = (() => {
   }
   function dialogue(lines,lang,cast) {
     for (const line of lines) add(line[lang]||line.text,lang,cast[line.speaker]||line);
+    terms(lines.map(line=>line[lang]||line.text),lang);
+  }
+  // Queue dictionary pronunciations behind complete sentences and speaker turns.
+  function terms(texts,lang) {
+    if (typeof ensureVBankIndexes!=='function') return;
+    const signal=controller.signal;
+    queueMicrotask(()=>{
+      if (signal.aborted) return;
+      ensureVBankIndexes();
+      for (const text of texts) {
+        if (!text) continue;
+        for (const part of segmentGloss(text,lang,_vbankWordIndex[lang],glossPrefixes[lang]))
+          if (part.clickable) add(part.text,lang);
+      }
+    });
   }
   function vocab(v,lang) {
     add(v.term||v.w||v.audioText,lang);
@@ -83,9 +106,16 @@ const unitAudio = (() => {
       dialogue(lines,lang,assignDialogueCast(lines));
       for (const [,a,,b] of soundPairs[lang]||[]) {add(a,lang);add(b,lang);}
     }
-    for (const v of u.vocabulary||[]) vocab(normalizeVocabItem(v,lang,u),lang);
+    const cards=(u.vocabulary||[]).map(v=>normalizeVocabItem(v,lang,u));
+    for (const v of cards) vocab(v,lang);
+    const sentences=cards.map(v=>v.exampleSentence);
     for (const lesson of u.micro_lessons||[])
-      for (const q of lesson.exercises||[]) add(q.audio_text||q.audioText,lang);
+      for (const q of lesson.exercises||[]) {
+        const text=q.audio_text||q.audioText;
+        add(text,lang);
+        sentences.push(text);
+      }
+    terms(sentences,lang);
   }
   function session(s) {
     const lang=s.lang||state.selectedLang;
@@ -93,7 +123,11 @@ const unitAudio = (() => {
     if (u) unit(lang,u);
     else if (!begin(s)) return;
     if (s.kind==='immersion') dialogue(s.unit.immersion_content.script_segments,lang,s.cast);
-    if (s.kind==='reading') for (const p of s.item.paragraphs||[s.item]) add(p.text,lang);
+    if (s.kind==='reading') {
+      const texts=(s.item.paragraphs||[s.item]).map(p=>p.text);
+      for (const text of texts) add(text,lang);
+      terms(texts,lang);
+    }
     for (const v of s.preVocab||[]) vocab(v,lang);
     for (const q of s.queue||[]) add(q.audio_text||q.audioText,lang);
     for (const item of s.items||[]) {
@@ -104,7 +138,7 @@ const unitAudio = (() => {
   function deck(cards,lang) {
     if (begin(cards)) for (const v of cards) vocab(v,v.language||lang);
   }
-  return {get,drop:url=>files.delete(url),schedule,location,add,begin,end,session,unit,dialogue,deck,
+  return {get,refresh,terms,drop:url=>files.delete(url),schedule,location,add,begin,end,session,unit,dialogue,deck,
     get count(){return files.size;}, get signal(){return controller.signal;}};
 })();
 

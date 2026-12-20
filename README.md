@@ -4,15 +4,24 @@
 
 ## 语音
 
-第一单元「初次见面」附带 20 条 AI 合成的 MP3，可直接试听。在「设置 → 语音设置」选用 Supertonic 3 后，词汇、例句、听力与广播共用本地模型。选用后即在后台预加载，首次使用时浏览器从 Hugging Face 下载约 290 MB 的权重和配置，并从 jsDelivr 加载 ONNX Runtime Web 1.22.0。每种性别最多轮用五种音色。同一段对话按说话人名称分配音色，单句回放沿用同一分配。
+内置音频由 [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) 在构建机器上预生成，遵循 [Open RAIL-M](vendor/MODEL-LICENSE.txt) 许可。网页无需下载语音模型。设置中可调语速和试听对话，播放条显示当前音源。首课示范和五篇入门广播随网站提供。
 
-默认的自动模式优先使用 Edge。打开内置对话或阅读时会预取开头的音频。连播期间最多提前准备三个片段，设备开启省流量模式时减少预取。Supertonic 3 在当前音频播放期间准备下一个片段。Edge 音频在浏览器支持时会保存在本站缓存中（约 160 段），清除站点数据会一并删除。播放条显示实际音源，设置中显示首选模式和上次使用的音源。若浏览器阻止连播，点「继续」会从被拦截的句子恢复。
+打开单元时优先准备整句和角色台词，再准备可点读词语。阅读、广播、复习和各类题库以本次活动为缓存范围。每次最多并行预取四个文件，点播可直接请求未排到的片段。快慢速复用同一份录音。完成、退出、切换或离开页面后取消请求并释放内存。再次进入需要联网。应用升级时会清除旧版模型、朗读和广播缓存，保留学习记录。
 
-浏览器会尝试缓存模型。首次加载与长句合成需要时间，低内存设备可能无法运行。为避免自动下载，未选用模型的设备沿用已有设置。原有云端服务可能失效。自动回退可能把朗读文本发送给在线语音服务，请避免朗读敏感内容。
+广播加载中断时点「继续」重试同一段。自定义文本无法预先列举，找不到云端文件时会尝试设备语音。录音地址只包含语言、分片编号及文本和角色的散列，不会上传课程文件。系统语音服务的联网行为取决于设备。
 
-- [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) 采用 [Open RAIL-M](vendor/MODEL-LICENSE.txt) 许可。使用模型须遵守其用途限制。
-- [官方网页示例](https://github.com/supertone-inc/supertonic/tree/main/web) 的辅助代码按 [MIT](vendor/SUPERTONIC-LICENSE) 许可改编，增加了固定版本的运行时和浏览器缓存。
-- 首课音频由同一模型的 F1 和 M1 音色合成，文本见 learning.js。
+## 维护音频
+
+`tools/catalog.cjs` 读取课程、阅读、题库、单词、变位表及分词结果，和浏览器共用 `clips.js` 的规范化、角色和文件名规则。GitHub Actions 按需补齐 `say-v1-语言-分片` 分支中的 MP3。法语 16 个分片，其余语言各 4 个。广播按节目及段落存放在 `radio-v1-语言-分片` 分支，每种语言 2 个分片。网页从 GitHub Raw 读取文件。迁移仓库时需要同步这些分支并修改 unit-audio.js 和 recordings.js 的地址。
+
+合并相关内容到 main 后会触发对应工作流，也可在 Actions 中手动重跑。更换模型或语音映射时应同时更换文件版本。检查发布情况时先获取远端音频分支，再在仓库根目录运行以下命令。加入 `--decode` 需要 Python 的 soundfile 和 numpy，可逐条解码检查。更新广播后运行 `python3 tools/check_radio.py --catalog` 刷新随页面发布的索引。
+
+```sh
+git fetch origin 'refs/heads/say-v1-*:refs/remotes/origin/say-v1-*' 'refs/heads/radio-v1-*:refs/remotes/origin/radio-v1-*'
+node tools/catalog.cjs fr de it es ja > /tmp/lotus-clips.jsonl
+python3 tools/check_clips.py --decode < /tmp/lotus-clips.jsonl
+python3 tools/check_radio.py --decode
+```
 
 ## 课程与测试
 
@@ -20,19 +29,11 @@ learning.js 在显示主线时按词条、例句、答案与语法目标组合�
 
 用 Node.js 22 或更新版本运行 `node --test tests/*.cjs`。测试会读取五种语言的内置课程包。
 
-## 广播录音
-
-五种语言的内置广播优先播放 Supertonic 3 预生成的 MP3。每个播报段落对应一个文件。进入节目后会准备开头两段，慢速、正常速度和广播音效共用录音。点击「缓存整篇」可预先下载本期所有段落。浏览器最多保留约 180 个广播文件，空间不足、清除站点数据或缓存淘汰后可能需要重新下载。离线重播需要已打开课程页面。
-
-五种语言各有一期入门广播随网页发布。其他音频由 GitHub Actions 在公开仓库的标准 Linux 运行器上生成，存放在 `radio-v1-语言-分片` 分支中。请保留这些分支。节目未发布或文本与清单不符时会提示使用实时朗读。播放已发布的录音时若某段加载失败，点击「继续」可重试该段。
-
-更新 `data/qb_media.js` 或生成脚本并合并到 main 后，`.github/workflows/radio.yml` 自动处理缺失或更新的节目，也可在 Actions 手动运行。两套课程入口共享广播 ID。运行 `git fetch origin` 后，用 `python3 tools/check_radio.py --catalog` 核对段数、台词、角色和文件大小并更新本地目录。目录可省去首次播放时的清单请求。新节目未纳入目录时会自动查询云端清单。运行 `python3 tests/radio.py` 可验证播放、语速、广播音效、失败重试和缓存。
-
 ## 中文提示填空和广播
 
 课程和闪卡的填空题要求键入目标语言。题库会优先显示 data/fill_zh.js 中的补充译文，也会使用题目原有的中文释义、变位要求或语法提示。提交后可以朗读答案。拼写检查保留重音和日语浊音差异。对话与阅读理解题保留选择形式。
 
-对话中的角色按名字和出场顺序分配语速与停顿风格。单句播放沿用对应角色的风格。广播页面的「广播音效」默认关闭，可在播放中切换，设置保存在浏览器中。该功能通过 Web Audio 调整频段和动态范围，适用于 Supertonic 3 和以音频文件返回的 Edge 语音。系统朗读和受跨域限制的备用音源使用原声。
+对话中的角色按名字和出场顺序分配语速与停顿风格。单句播放沿用对应角色的风格。广播页面的「广播音效」默认关闭，可在播放中切换，设置保存在浏览器中。该功能通过 Web Audio 调整频段和动态范围，可在播放期间开关。
 
 ## 学习路线与本机存档
 
@@ -44,4 +45,4 @@ learning.js 在显示主线时按词条、例句、答案与语法目标组合�
 
 安装 Python Playwright 和 Chromium 后，在项目根目录运行 `python3 tests/browser.py`，可检查移动端宽度下的五语切换、断点续学、加载失败重试和填空判分。
 
-运行 `python3 tests/audio_buffer.py` 可用本地模拟的慢速语音服务检查六句连播的句间停顿，以及刷新后是否重复下载。
+运行 `python3 tests/audio_buffer.py` 模拟慢速网络，检查句间停顿、同一轮复用和刷新后重新获取。运行 `python3 tests/radio.py` 检查缓存就绪后的断网播放、重试及退出清理。

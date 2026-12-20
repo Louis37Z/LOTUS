@@ -4220,14 +4220,7 @@
       const matching = getMatchingVoices(bcp47);
       if (!matching.length) return { male: null, female: null, distinct: false, hasNaturalPair: false, all: [] };
 
-      const prefs = (state.voicePrefs && state.voicePrefs[langCode]) || {};
-      const userMale = prefs.male ? matching.find(v => v.voiceURI === prefs.male || v.name === prefs.male) : null;
-      const userFemale = prefs.female ? matching.find(v => v.voiceURI === prefs.female || v.name === prefs.female) : null;
-      let male = userMale;
-      let female = userFemale;
-      let matchedMale = Boolean(userMale);
-      let matchedFemale = Boolean(userFemale);
-
+      let male, female, matchedMale = false, matchedFemale = false;
       if (!male) {
         const scoredM = matching
           .map(v => ({ v, s: scoreVoiceByHints(v, MALE_VOICE_HINTS) }))
@@ -4254,49 +4247,6 @@
       const distinct = Boolean(diffVoices && matchedMale && matchedFemale);
       const hasNaturalPair = Boolean(distinct && !isEloquenceVoice(male) && !isEloquenceVoice(female));
       return { male, female, distinct, hasNaturalPair, all: matching };
-    }
-
-    function pickStrictNativeVoice(bcp47, gender = null, langCode = null) {
-      const resolvedLang = langCode || Object.keys(LANG_META).find(k => LANG_META[k].bcp47.toLowerCase() === bcp47.toLowerCase()) || "fr";
-      const pair = resolveGenderVoicePair(resolvedLang);
-      if (!pair.all.length) return null;
-      if (gender === "male") return pair.male;
-      if (gender === "female") return pair.female;
-      return pair.all[0];
-    }
-
-    function cleanTextForTTS(text, langCode) {
-      let t = String(text || "").trim();
-      if (langCode === "ja") {
-        t = t.replace(/[（(][^）)]*[）)]/g, "");
-      } else {
-        t = t.replace(/\s*\/\s*/g, ", ");
-      }
-      return t.replace(/\s+/g, " ").trim();
-    }
-
-    function splitTTSChunks(text, maxLen = 170) {
-      if (text.length <= maxLen) return [text];
-      const parts = text.split(/(?<=[.!?。！？,，;；])\s+/);
-      const chunks = [];
-      let buf = "";
-      for (const p of parts) {
-        if ((buf + " " + p).trim().length <= maxLen) {
-          buf = (buf + " " + p).trim();
-        } else {
-          if (buf) chunks.push(buf);
-          let rest = p;
-          while (rest.length > maxLen) {
-            const boundary = rest.lastIndexOf(" ", maxLen);
-            const end = boundary > maxLen / 2 ? boundary : maxLen;
-            chunks.push(rest.slice(0, end));
-            rest = rest.slice(end).trimStart();
-          }
-          buf = rest;
-        }
-      }
-      if (buf) chunks.push(buf);
-      return chunks.length ? chunks : [text.slice(0, maxLen)];
     }
 
     let activeAudio = null;
@@ -4657,6 +4607,7 @@
         btn.addEventListener("click", () => {
           SoundFX.tap();
           stopAllTTS();
+          unitAudio.end();
           state.bankLevels[state.selectedLang] = {q:state.qbankLevel, v:state.vbankLevel};
           state.selectedLang = btn.dataset.lang;
           const previous = state.bankLevels[state.selectedLang];
@@ -4777,6 +4728,7 @@
       `;
       const footer = `<button type="button" id="cj-drill-this" class="w-full py-2.5 rounded-xl text-xs font-semibold accent-bg">专项测验「${escapeHtml(entry.verb)}」变位</button>`;
       const body = openSheet(`${entry.verb} · 变位表`, html, footer);
+      for (const btn of body.querySelectorAll("[data-cj-say]")) unitAudio.add(btn.dataset.cjSay,lang);
       body.querySelectorAll("[data-cj-say]").forEach(btn => btn.addEventListener("click", () => speakText(btn.dataset.cjSay, lang, false)));
       const dBtn = document.getElementById("cj-drill-this");
       if (dBtn) dBtn.addEventListener("click", () => { SoundFX.tap(); closeSheet(); startConjugationDrill(lang, "all", entry); });
@@ -7079,6 +7031,10 @@
     function openVoiceGenderSheet(targetLang) {
       const lang = VOICE_LANG_META[targetLang] ? targetLang : (VOICE_LANG_META[state.selectedLang] ? state.selectedLang : "fr");
       const meta = VOICE_LANG_META[lang];
+      for (const slotIdx of [0,1]) {
+        unitAudio.add(meta.sampleM,lang,{gender:"male",slotIdx});
+        unitAudio.add(meta.sampleF,lang,{gender:"female",slotIdx});
+      }
       openSheet("语音设置", `
         <div class="space-y-3 text-sm">
           <div class="card p-3 space-y-2">
@@ -7134,6 +7090,7 @@
     function openStructuredPreviewSheet(lang, uid) {
       const u = getDetailedUnit(lang, uid);
       if (!u) return;
+      unitAudio.unit(lang,u);
       const vocabs = (u.vocabulary || []).map(v => normalizeVocabItem(v, lang, u));
       const lessons = u.micro_lessons || [];
 
@@ -7787,6 +7744,7 @@
               ${firstConversation(lang).map(line => `<div class="mt-1">${line.speaker} · ${line[lang]}<br><small>${line.zh}</small></div>`).join("")}` : ""}
           </div>
           ${uid === 1 ? soundLesson(lang) : ""}
+          <div class="text-xs" style="color:var(--muted)" data-unit-audio></div>
           <button id="speed-setup" class="text-xs accent-text py-2">语音 · 云端录音 · ${state.ttsSpeed}×</button>
           ${lessons.map(l => `
             <button type="button" data-launch-ml="${l.lesson_index}" class="card ${l === recommended ? "lesson-next" : ""} w-full p-3.5 text-left flex items-center justify-between gap-3">
@@ -7814,6 +7772,7 @@
       body.querySelectorAll("[data-sound]").forEach(btn => btn.onclick = () => speakText(btn.dataset.sound, lang));
       body.querySelectorAll("[data-example]").forEach(btn => btn.onclick = () =>
         speakText(examples[Number(btn.dataset.example)].exampleSentence, lang));
+      unitAudio.refresh();
       body.querySelector("#speed-setup")?.addEventListener("click", () => {
         closeSheet();
         openVoiceGenderSheet(lang);
@@ -7975,6 +7934,7 @@
       let unit = null;
       for (const c of CURRICULUM.courses) { const f = c.units.find(u => u.id === unitId); if (f) unit = f; }
       if (!unit) return;
+      unitAudio.deck(unit.vocabulary,state.selectedLang);
       const html = `
         <details class="card p-3.5">
           <summary class="flex items-center justify-between text-xs font-semibold">
@@ -8106,6 +8066,7 @@
         </div>
       `;
       const body = openSheet("跨语言对比", html);
+      for (const btn of body.querySelectorAll("[data-cl-speak]")) unitAudio.add(btn.dataset.clSpeak,btn.dataset.clLang);
       body.querySelectorAll("[data-cl-speak]").forEach(btn => btn.addEventListener("click", () => speakText(btn.dataset.clSpeak, btn.dataset.clLang, false)));
     }
 
@@ -8139,6 +8100,8 @@
       `;
       const body = openSheet(vocab.language === "ja" ? "动词活用表" : "动词变位表", html);
       document.getElementById("conj-speak-root").addEventListener("click", () => speakText(vocab.term, vocab.language, false));
+      unitAudio.add(vocab.term,vocab.language);
+      for (const btn of body.querySelectorAll("[data-conj-speak]")) unitAudio.add(btn.dataset.conjSpeak,vocab.language);
       body.querySelectorAll("[data-conj-speak]").forEach(btn => btn.addEventListener("click", () => speakText(btn.dataset.conjSpeak, vocab.language, false)));
     }
 
@@ -8736,6 +8699,8 @@
         const v = s.preVocab[s.vocabIdx];
         const vLang = v.language || s.lang;
         const matched = syncUnitVocabToVBank(v, vLang);
+        unitAudio.add(matched?.w,vLang);
+        unitAudio.add(matched?.e,vLang);
         const vbWord = {...matched, w:v.term, m:v.meaning, e:v.exampleSentence || matched.e, z:v.exampleTranslation || matched.z};
         const vPct = Math.round(((s.vocabIdx + 1) / vTotal) * 100);
         const richConj = findVerbConjugation(vbWord.w, vLang);

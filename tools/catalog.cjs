@@ -15,7 +15,6 @@ vm.runInNewContext([
   'this.expressions=spokenExpressions;this.index=()=>{ensureVBankIndexes();return [_vbankWordIndex,glossPrefixes]};',
   part(page,'const FEMALE_SPEAKERS','// Ordered by quality'),
   part(page,'function inferSpeakerGender','const CourseDB'),
-  part(page,'function cleanTextForTTS','function splitTTSChunks'),
   part(study,'const soundPairs','function soundLesson')+'this.pairs=soundPairs;',
   part(page,'const CURRICULUM =','const FR_712 =')+'this.courses=CURRICULUM.courses;this.cross=CROSS_LING_RAW.entries;',
   part(page,'const VOICE_LANG_META','const ELOQUENCE_MALE_HINTS')+'this.samples=VOICE_LANG_META;',

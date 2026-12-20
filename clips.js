@@ -15,3 +15,13 @@ function questionSpeech(q) {
   const term=q.prompt.match(/「([^」]+)」.*(?:释义|意思|含义|中文|意味)/);
   return term?.[1] || q.answer;
 }
+
+function cleanTextForTTS(text, langCode) {
+  let t = String(text || "").trim();
+  if (langCode === "ja") {
+    t = t.replace(/[（(][^）)]*[）)]/g, "");
+  } else {
+    t = t.replace(/\s*\/\s*/g, ", ");
+  }
+  return t.replace(/\s+/g, " ").trim();
+}

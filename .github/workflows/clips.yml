@@ -2,8 +2,8 @@ name: Render lesson recordings
 on:
   workflow_dispatch:
   push:
-    branches: [main, improve/broadcast-library]
-    paths: [data/*.js, clips.js, tools/catalog.cjs, tools/render_clips.py, .github/workflows/clips.yml]
+    branches: [main]
+    paths: [data/*.js, index.html, study.js, learning.js, gloss.js, clips.js, tools/catalog.cjs, tools/render_clips.py, .github/workflows/clips.yml]
 permissions:
   contents: write
 concurrency:
@@ -16,8 +16,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lang: [fr]
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        lang: [fr, de, it, es, ja]
+        shard: [0, 1, 2, 3]
+        include:
+          - {lang: fr, shard: 4}
+          - {lang: fr, shard: 5}
+          - {lang: fr, shard: 6}
+          - {lang: fr, shard: 7}
+          - {lang: fr, shard: 8}
+          - {lang: fr, shard: 9}
+          - {lang: fr, shard: 10}
+          - {lang: fr, shard: 11}
+          - {lang: fr, shard: 12}
+          - {lang: fr, shard: 13}
+          - {lang: fr, shard: 14}
+          - {lang: fr, shard: 15}
     env:
       SUPERTONIC_MODEL_REVISION: 3cadd1ee6394adea1bd021217a0e650ede09a323
       BRANCH: say-v1-${{ matrix.lang }}-${{ matrix.shard }}
@@ -29,6 +42,7 @@ jobs:
       - run: |
           pip install supertonic==1.3.1 onnxruntime==1.32.0 lameenc==1.9.0
       - name: Publish clips in small batches
+        shell: bash
         run: |
           trap 'echo "::error::Audio build failed on line $LINENO, batch ${start:-setup}"' ERR
           git config user.name "github-actions[bot]"
@@ -44,15 +58,22 @@ jobs:
             parent=$(git commit-tree "$parent" -m "Initialize $BRANCH")
           fi
           node tools/catalog.cjs ${{ matrix.lang }} > /tmp/catalog
-          python -c "import json,pathlib;print(''.join(s for s in open('/tmp/catalog') if not pathlib.Path('library', (k:=json.loads(s)['key'])[:2],k+'.mp3').exists()),end='')" >/tmp/missing
-          if ! grep -q '"shard":${{ matrix.shard }},' /tmp/missing; then exit 0; fi
-          count=$(grep -c '"shard":${{ matrix.shard }},' /tmp/missing)
+          python - "${{ matrix.shard }}" <<'PYTHON' > /tmp/missing
+          import json, pathlib, sys
+          for line in open('/tmp/catalog'):
+              entry = json.loads(line)
+              key = entry['key']
+              path = pathlib.Path('library', key[:2], key+'.mp3')
+              if entry['shard'] == int(sys.argv[1]) and (not path.exists() or path.stat().st_size < 200):
+                  print(line,end='')
+          PYTHON
+          count=$(wc -l </tmp/missing)
           for ((start=0; start<count; start+=300)); do
             python tools/render_clips.py ${{ matrix.shard }} "$start" < /tmp/missing
             git add library
             if ! git diff --cached --quiet "$parent" -- library; then
               parent=$(git commit-tree "$(git write-tree)" -p "$parent" -m "Render $BRANCH batch $start")
-              git push origin "$parent:refs/heads/$BRANCH" 2>&1 | tee /tmp/push || { echo "::error::$(tail -c 500 /tmp/push | tr '\n' ' ')"; exit 1; }
+              git push origin "$parent:refs/heads/$BRANCH"
             fi
           done
           test ! -e /tmp/failed-clips
